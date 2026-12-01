@@ -4084,6 +4084,27 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
             }
         }
 
+        // The scrollbar: a thin, faint thumb at the right edge — no track, no
+        // arrows — shown only when the text does not fit. Measured in lines
+        // (the first on screen, how many show, of all of them), not pixels:
+        // pixels would mean shaping the whole buffer every frame.
+        let (first, shown, total) = pane.editor.with_buffer(|b| {
+            let mut seen = None;
+            let shown = b.layout_runs().filter(|r| seen.replace(r.line_i) != Some(r.line_i)).count();
+            (b.scroll().line, shown, b.lines.len())
+        });
+        if total > 0 && (first > 0 || shown < total) {
+            let (top, bottom) = (rect.y as f32 + pad, cy1 as f32 - pad);
+            let span = (bottom - top).max(1.0);
+            let w = (3.0 * scale).round().max(2.0);
+            let h = (span * shown as f32 / total as f32).max(16.0 * scale).min(span);
+            let y = top + (span - h) * first as f32 / total.saturating_sub(shown).max(1) as f32;
+            let d = theme.text_dim;
+            let thumb = Color::rgba((d >> 16) as u8, (d >> 8) as u8, d as u8, 0x80);
+            let x = cx1 as f32 - w - 2.0 * scale;
+            blend_rect(fb, x as i32, y.min(bottom - h) as i32, w as u32, h as u32, thumb, (rect.x as i32, cy0, cx1.min(fbw), cy1.min(fbh)));
+        }
+
         // The line numbers, right-aligned in the gutter on each line's first
         // row (a wrapped line's other rows have none), level with its text;
         // the cursor's line in the body ink, the rest dim.
@@ -4909,6 +4930,35 @@ mod tests {
         assert_eq!(lines[r1].chars().count(), lines[r2].chars().count(), "{text}");
         assert!(text.contains("before") && text.contains("after"));
         let _ = md_bake("Monaco", &text, &spans, 14.0);
+    }
+
+    /// The scrollbar: nothing when the text fits; a thumb at the right edge
+    /// when it does not, lower down the further the text is scrolled.
+    #[test]
+    fn the_scrollbar_shows_where_the_view_is() {
+        let id = 962;
+        let rect = Rect { x: 0, y: 0, w: 300, h: 200 };
+        let bg = crate::theme::get().editor_bg;
+        // The rows the thumb lights: in the pane's last few columns, which
+        // text this short never reaches, above the modeline.
+        let above = rect.h - modeline_height(crate::host::ui_scale()).ceil() as u32;
+        let thumb = |fb: &Framebuffer| -> Vec<u32> {
+            (0..above).filter(|&y| (rect.w - 12..rect.w).any(|x| fb.pixels[(y * fb.width + x) as usize] != bg)).collect()
+        };
+        set_text(id, "short\ntext");
+        let mut fb = Framebuffer::new(300, 200);
+        draw(id, &mut fb, rect, false);
+        assert!(thumb(&fb).is_empty(), "no scrollbar when it all fits");
+
+        set_text(id, &(0..200).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n"));
+        draw(id, &mut fb, rect, false);
+        let at_top = thumb(&fb);
+        assert!(!at_top.is_empty(), "a thumb when it does not");
+        assert!(at_top.len() < above as usize / 2, "a small one, for a small share shown: {}", at_top.len());
+        scroll(id, 100.0);
+        draw(id, &mut fb, rect, false);
+        let lower = thumb(&fb);
+        assert!(lower[0] > at_top[0], "it moves down as the text scrolls: {} then {}", at_top[0], lower[0]);
     }
 
     /// A picture is a line of its own, as tall as it is, and its alt text is
