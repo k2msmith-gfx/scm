@@ -109,6 +109,11 @@ struct Doc {
     /// laid it out (0 with numbers off, or in a markdown or picture
     /// buffer): the mouse and the completion popup offset by it.
     gutter: f32,
+    /// The scrollbar as the last draw laid it out, in window px (None: not
+    /// shown) — what a press on it is measured against.
+    bar: Option<Bar>,
+    /// The thumb is held: how far below its top the press was.
+    bar_grab: Option<f32>,
     /// Modified since the last set_text / mark_saved.
     dirty: bool,
     /// An insert-coalescing change is open (see the module doc).
@@ -283,6 +288,8 @@ impl Doc {
             editor: Editor::new(Buffer::new_empty(Metrics::new(14.0, 14.0 * LEADING))),
             applied_px: 0.0,
             gutter: 0.0,
+            bar: None,
+            bar_grab: None,
             dirty: false,
             insert_run: false,
             undo: Vec::new(),
@@ -1926,6 +1933,67 @@ pub fn is_markdown(id: u32) -> bool {
 /// Window coords → buffer coords for the mouse actions (the buffer's
 /// origin sits at the pane rect + padding, right of the line numbers'
 /// `gutter`).
+/// The scrollbar as drawn, in window px: the strip a press takes (`x0..x1`,
+/// `top..top + span`), the thumb in it (`y`, `h`), and the lines it stood
+/// for.
+#[derive(Clone, Copy, Debug)]
+struct Bar {
+    x0: f32,
+    x1: f32,
+    top: f32,
+    span: f32,
+    h: f32,
+    y: f32,
+    total: usize,
+    shown: usize,
+}
+
+/// The mouse on the scrollbar: a press on the thumb holds it where it was
+/// taken, a press elsewhere on the strip brings the thumb's middle there
+/// and holds it, a drag moves the view with it, and the release lets go.
+/// True when the scrollbar took the action — the text cursor does not move.
+fn scrollbar_act(id: u32, kind: &str, x: f32, y: f32) -> bool {
+    let taken = with_pane(id, |_, pane, _| match kind {
+        "click" | "double-click" | "triple-click" => {
+            let Some(bar) = pane.bar else { return false };
+            if !(bar.x0..=bar.x1).contains(&x) || !(bar.top..=bar.top + bar.span).contains(&y) {
+                return false;
+            }
+            let off = if (bar.y..=bar.y + bar.h).contains(&y) { y - bar.y } else { bar.h / 2.0 };
+            pane.bar_grab = Some(off);
+            scroll_to_thumb(pane, &bar, y - off);
+            true
+        }
+        "drag" => match (pane.bar_grab, pane.bar) {
+            (Some(off), Some(bar)) => {
+                scroll_to_thumb(pane, &bar, y - off);
+                true
+            }
+            _ => false,
+        },
+        "release" => pane.bar_grab.take().is_some(),
+        _ => false,
+    });
+    if taken {
+        crate::host::mark_dirty_ui();
+    }
+    taken
+}
+
+/// Scroll so the thumb's top is at THUMB_Y (window px), as the bar measures:
+/// the first line on screen in proportion.
+fn scroll_to_thumb(pane: &mut Doc, bar: &Bar, thumb_y: f32) {
+    let room = (bar.span - bar.h).max(1.0);
+    let at = ((thumb_y - bar.top) / room).clamp(0.0, 1.0);
+    let line = (at * bar.total.saturating_sub(bar.shown) as f32).round() as usize;
+    pane.editor.with_buffer_mut(|b| {
+        let mut s = b.scroll();
+        s.line = line;
+        s.vertical = 0.0;
+        b.set_scroll(s);
+    });
+}
+
 fn to_buffer_xy(id: u32, gutter: f32, x: f64, y: f64) -> (i32, i32) {
     let pad = PAD * crate::host::ui_scale();
     let r = crate::host::rect(id).unwrap_or_default();
@@ -2332,6 +2400,9 @@ pub fn rename_global(id: u32, name: &str, new: &str) -> usize {
 /// the actions that yield text (copy / cut / kill-eol — the Scheme side owns
 /// the clipboard). Unknown actions are loud, not silent.
 pub fn act(id: u32, kind: &str, arg: Option<&str>, x: f64, y: f64) -> Option<String> {
+    if scrollbar_act(id, kind, x as f32, y as f32) {
+        return None;
+    }
     // View-only buffers refuse every EDIT — but not every action. A rendered
     // help doc is still text you want to lift a form out of, so the mouse
     // family still places and extends a selection, `copy` still reads it back,
@@ -3917,6 +3988,9 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
         let pane = state.panes.entry(id).or_insert_with(PaneState::new);
         let pane = pane.doc_mut(); // draw the active buffer (S5)
         // An image buffer blits its picture instead of the text editor.
+        if pane.image.is_some() || pane.video.is_some() {
+            pane.bar = None;
+        }
         if let Some(img) = &pane.image {
             draw_image(fb, rect, scale, pad, ml_h, ml_px, ml_adv, &theme, img, &pane.name);
             return;
@@ -4093,16 +4167,22 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
             let shown = b.layout_runs().filter(|r| seen.replace(r.line_i) != Some(r.line_i)).count();
             (b.scroll().line, shown, b.lines.len())
         });
+        pane.bar = None;
         if total > 0 && (first > 0 || shown < total) {
             let (top, bottom) = (rect.y as f32 + pad, cy1 as f32 - pad);
             let span = (bottom - top).max(1.0);
             let w = (3.0 * scale).round().max(2.0);
             let h = (span * shown as f32 / total as f32).max(16.0 * scale).min(span);
-            let y = top + (span - h) * first as f32 / total.saturating_sub(shown).max(1) as f32;
+            let y = (top + (span - h) * first as f32 / total.saturating_sub(shown).max(1) as f32).min(bottom - h);
             let d = theme.text_dim;
-            let thumb = Color::rgba((d >> 16) as u8, (d >> 8) as u8, d as u8, 0x80);
+            // Brighter while it is held.
+            let a = if pane.bar_grab.is_some() { 0xd0 } else { 0x80 };
+            let thumb = Color::rgba((d >> 16) as u8, (d >> 8) as u8, d as u8, a);
             let x = cx1 as f32 - w - 2.0 * scale;
-            blend_rect(fb, x as i32, y.min(bottom - h) as i32, w as u32, h as u32, thumb, (rect.x as i32, cy0, cx1.min(fbw), cy1.min(fbh)));
+            blend_rect(fb, x as i32, y as i32, w as u32, h as u32, thumb, (rect.x as i32, cy0, cx1.min(fbw), cy1.min(fbh)));
+            // A press anywhere in the pane's last few px takes it, not
+            // only one on the 3 px thumb.
+            pane.bar = Some(Bar { x0: cx1 as f32 - 12.0 * scale, x1: cx1 as f32, top, span, h, y, total, shown });
         }
 
         // The line numbers, right-aligned in the gutter on each line's first
@@ -4959,6 +5039,27 @@ mod tests {
         draw(id, &mut fb, rect, false);
         let lower = thumb(&fb);
         assert!(lower[0] > at_top[0], "it moves down as the text scrolls: {} then {}", at_top[0], lower[0]);
+
+        // Dragged: the thumb taken where it is and pulled to the bottom
+        // shows the end; the text cursor stays where it was.
+        let first = || with_view(id, |p| p.doc().editor.with_buffer(|b| b.scroll().line));
+        let edge = (rect.w - 3) as f64;
+        let held = lower[0] as f64 + 1.0;
+        let cursor_before = cursor(id);
+        act(id, "click", None, edge, held);
+        act(id, "drag", None, edge, held + 400.0);
+        draw(id, &mut fb, rect, false);
+        act(id, "release", None, edge, held + 400.0);
+        assert!(first() > 150, "dragged to the bottom shows the end: line {}", first());
+        assert_eq!(cursor(id), cursor_before, "the scrollbar does not move the cursor");
+        // A press on the strip above the thumb brings it there: the top.
+        draw(id, &mut fb, rect, false);
+        let strip_top = with_view(id, |p| p.doc().bar.map(|b| b.top)).expect("a bar") as f64;
+        act(id, "click", None, edge, strip_top + 1.0);
+        act(id, "release", None, edge, strip_top + 1.0);
+        assert_eq!(first(), 0, "a press at the top of the strip shows the start");
+        // After the release a drag is the text's again.
+        assert!(!scrollbar_act(id, "drag", edge as f32, 100.0), "let go");
     }
 
     /// A picture is a line of its own, as tall as it is, and its alt text is
