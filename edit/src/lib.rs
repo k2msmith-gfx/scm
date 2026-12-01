@@ -25,6 +25,7 @@ pub mod scm_binding;
 pub mod sexp;
 pub mod theme;
 pub mod wake;
+pub mod watch;
 pub mod widget;
 
 pub use widget::{editorpane, framebuffer, termpane, text, textpane, video};

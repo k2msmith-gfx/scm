@@ -1414,6 +1414,41 @@ mod tests {
         assert_eq!(s.eval_to_string("(if *query* 1 0)").unwrap(), "0");
     }
 
+    /// A file another program changes while it is open: the buffer follows
+    /// it when it has no edits of its own, keeping its line, and is left
+    /// alone, with a word in the echo area, when it has.
+    #[test]
+    fn a_file_changed_on_disk_reloads_its_clean_buffer() {
+        app::resize(1000, 700, 1.0);
+        let dir = std::env::temp_dir().join(format!("edit-disk-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, "one\ntwo\nthree\n").unwrap();
+        let f = std::fs::canonicalize(&f).unwrap().to_string_lossy().into_owned();
+        let mut s = Session::boot(None, std::slice::from_ref(&f)).expect("boot");
+        s.call("(focus-scene-editor) (%editor-goto-line 1 1)");
+        let mini = || crate::textpane::lines(app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        // What the watch thread does each second, and the wake it asks for.
+        let changed_on_disk = |s: &mut Session, text: &str| {
+            std::fs::write(&f, text).unwrap();
+            crate::watch::scan();
+            s.poll();
+        };
+
+        changed_on_disk(&mut s, "one\ntwo\nthree\nfour\n");
+        assert_eq!(crate::editorpane::text(app::EDITOR), "one\ntwo\nthree\nfour\n", "a clean buffer follows its file");
+        assert_eq!(s.eval_to_string("(%editor-dirty? 1)").unwrap(), "0", "and is the file, not an edit");
+        assert_eq!(crate::editorpane::cursor(app::EDITOR).0, 1, "the cursor kept its line");
+        assert!(mini().contains("reloaded a.txt"), "{}", mini());
+
+        s.call("(%editor-replace 1 0 0 0 0 \"mine \")");
+        let mine = crate::editorpane::text(app::EDITOR);
+        changed_on_disk(&mut s, "theirs\n");
+        assert_eq!(crate::editorpane::text(app::EDITOR), mine, "unsaved work is not overwritten");
+        assert!(mini().contains("has unsaved edits"), "{}", mini());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// vi's ':' opens the minibuffer; :q refuses over unsaved changes and :q!
     /// does not; :w, :wq, :N, :bn, :e!; anything else is an M-x command.
     #[test]

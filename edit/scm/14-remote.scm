@@ -126,6 +126,8 @@ a buffer sending to it is set to."
 ; What else runs when the host is woken (20-rust: a language server's
 ; argument hint, which arrives as a socket's answer does).
 (define *wake-hooks* '())
+; A file a buffer visits changed on disk (05-buffers): the watch woke us.
+(set! *wake-hooks* (cons files-changed-on-disk *wake-hooks*))
 
 ; ── Events (scm's S40) ─────────────────────────────────────────────────────
 ; What a server says without being asked. remote-connect asks for them; lux

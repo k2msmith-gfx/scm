@@ -966,13 +966,18 @@ fn clear_watchers() {
     WATCHERS.with(|ws| ws.borrow_mut().clear());
 }
 
+/// Whether a buffer in some pane visits PATH.
+pub fn visited(path: &str) -> bool {
+    with_state(|state| state.panes.values().any(|p| p.docs.iter().any(|d| d.path.as_deref() == Some(path))))
+}
+
 /// Tell the watchers PATH was let go, unless a buffer in some pane still
 /// visits it.
 fn release(path: Option<String>) {
     let Some(path) = path else { return };
-    let held = with_state(|state| state.panes.values().any(|p| p.docs.iter().any(|d| d.path.as_deref() == Some(path.as_str()))));
-    if !held {
+    if !visited(&path) {
         watchers().iter().for_each(|w| w.closed(&path));
+        crate::watch::unwatch(&path);
     }
 }
 
@@ -1095,6 +1100,10 @@ pub fn set_buffer_path(id: u32, buf: u32, path: Option<&str>) -> bool {
         Some(old) => {
             if old.as_deref() != path {
                 release(old);
+            }
+            // Changed on disk while open: crate::watch says so.
+            if let Some(p) = path {
+                crate::watch::watch(p);
             }
             true
         }

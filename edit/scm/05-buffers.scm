@@ -622,3 +622,60 @@ acts only while the editor holds typing. Call it once the pane exists."
 (bind-key "C-x b" 'switch-to-buffer)
 (bind-key "C-x k" 'kill-buffer)
 (bind-key "C-x C-b" 'list-buffers)
+
+; ── A file changed on disk while open ──────────────────────────────────────
+; Another program wrote a file a buffer visits — git, a formatter, another
+; editor. The Rust side watches every visited file (edit's watch.rs: a
+; second's stat poll) and wakes the host; the host's wake runs
+; *wake-hooks* (14-remote), which calls files-changed-on-disk. A buffer
+; with no unsaved edits IS that file as it was, so it is reloaded; one WITH
+; edits is never touched, and the echo area says the two have parted.
+;
+; *disk-sync-deferred?* is a FORWARD HOOK: true while something else brings
+; the buffers up to their files itself — the agent, during a turn
+; (25-agent's sync-buffers-with-disk), which says so in its own pane. The
+; changes wait in the queue meanwhile, and are no-ops once it has run.
+(define *disk-sync-deferred?* (lambda () #f))
+
+(define (reload-buffer-from-disk buf path)
+  "BUF's text from PATH, when they differ; the cursor stays on its line.
+  #t when it was reloaded. (As a LOAD: the buffer's undo does not reach back
+  across it.)"
+  (let* ((eid (editor-pane-id))
+         (cur (%editor-active-buffer eid))
+         (there (equal? cur buf)))
+    (unless there (%editor-buffer-switch eid buf))
+    (let* ((disk (slurp path))
+           (changed (and disk
+                         (not (positive? (%editor-markdown? eid)))
+                         (not (equal? disk (%editor-text eid))))))
+      (when changed
+        (let ((line (car (%editor-cursor eid))))
+          (%editor-set-text eid disk)
+          (%editor-mark-saved eid)
+          (%editor-goto-line eid line)))
+      (unless there (%editor-buffer-switch eid cur))
+      (if changed #t #f))))
+
+(define (files-changed-on-disk)
+  "Bring each buffer whose file another program changed up to it: reload
+  one with no unsaved edits, and leave one with edits as it is, saying so
+  (`:e!` takes the file's version, C-x C-s keeps yours). The buffers
+  reloaded."
+  (let ((eid (editor-pane-id))
+        (reloaded '()))
+    (when (and eid (not (*disk-sync-deferred?*)))
+      (for-each
+        (lambda (path)
+          (when-let ((buf (buffer-for-path path)))
+            (let ((row (assoc buf (%editor-buffer-list eid))))
+              (cond ((not (*writable-path?* path)) #f)
+                    ((and row (positive? (cadr row)))
+                      (echo (%text (buffer-name buf)) " changed on disk, and has unsaved edits — not reloaded."
+                            " :e! takes the file's version; C-x C-s keeps yours."))
+                    ((reload-buffer-from-disk buf path)
+                      (set! reloaded (cons buf reloaded))
+                      (echo "↻ reloaded " (%text (buffer-name buf)) ": it changed on disk"))))))
+        (%watch-take))
+      (unless (null? reloaded) (*buffers-changed*)))
+    (reverse reloaded)))

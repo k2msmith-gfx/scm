@@ -455,6 +455,14 @@ prim! {
 }
 
 prim! {
+    /// `(%watch-take)` → the visited files that changed on disk since the
+    /// last take (`crate::watch`), as paths: those a buffer here visits.
+    "%watch-take", fn watch_take_prim() {
+        Out::rows(crate::watch::take(crate::editorpane::visited).into_iter().map(Out::Text))
+    }
+}
+
+prim! {
     /// `(%buffer-name id buf)` → `buf`'s modeline display name, or nil.
     "%buffer-name", fn buffer_name_prim(id: num, buf: num) {
         let id = id as u32;
@@ -775,6 +783,7 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         editor_active_buffer::install(interp)?,
         buffer_path_prim::install(interp)?,
         buffer_set_path_prim::install(interp)?,
+        watch_take_prim::install(interp)?,
         buffer_name_prim::install(interp)?,
         buffer_set_name_prim::install(interp)?,
         buffer_tag_prim::install(interp)?,

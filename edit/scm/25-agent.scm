@@ -574,24 +574,9 @@ How a host makes its agent out of the code profile:
             (%agent-file-buffers)))
 
 (define (%agent-reload buf path)
-  ; BUF's text from PATH, when they differ; the cursor stays on its line.
-  ; #t when it was reloaded. (As a LOAD: the buffer's undo does not reach
-  ; back across it. Edits made in the buffer, undoable, are A6's.)
-  (let* ((eid (editor-pane-id))
-         (cur (%editor-active-buffer eid))
-         (there (equal? cur buf)))
-    (unless there (%editor-buffer-switch eid buf))
-    (let* ((disk (slurp path))
-           (changed (and disk
-                         (not (positive? (%editor-markdown? eid)))
-                         (not (equal? disk (%editor-text eid))))))
-      (when changed
-        (let ((line (car (%editor-cursor eid))))
-          (%editor-set-text eid disk)
-          (%editor-mark-saved eid)
-          (%editor-goto-line eid line)))
-      (unless there (%editor-buffer-switch eid cur))
-      (if changed #t #f))))
+  ; BUF's text from PATH, when they differ (05-buffers, which the watch on
+  ; files changed by anyone uses too). #t when it was reloaded.
+  (reload-buffer-from-disk buf path))
 
 (define (sync-buffers-with-disk)
   "(sync-buffers-with-disk)  ->  the buffers reloaded
@@ -645,6 +630,8 @@ exactly as it is; when the agent changed that file, the pane says so —
 (define *agent-steps* 0)
 ; The directory the turn in flight runs in: its session id is filed there.
 (define *agent-turn-dir* #f)
+; A turn syncs the buffers itself; the disk watch waits for it (05-buffers).
+(set! *disk-sync-deferred?* (lambda () (if *agent-turn-dir* #t #f)))
 
 ; LEAVE. A call the agent may not make unasked arrives as a question and the
 ; turn waits; the next line typed is the answer. *agent-asks* is the
