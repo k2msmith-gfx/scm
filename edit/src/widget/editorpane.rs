@@ -1335,7 +1335,33 @@ struct Markdown {
     /// The base px the heading metrics were last baked at — re-bake on a UI
     /// scale change so headings track the body size.
     applied_px: f32,
+    /// The directory a relative image path is read from: the file's own
+    /// (None for a generated doc — then the current directory).
+    dir: Option<std::path::PathBuf>,
+    /// The reading view's pictures, each on a line of its own.
+    images: Vec<MdImage>,
 }
+
+/// A picture in the reading view (`![alt](path)`): the line it is drawn
+/// over, which the layout made as tall as the picture, and the picture
+/// itself, decoded the first time it is on screen.
+struct MdImage {
+    line: usize,
+    path: std::path::PathBuf,
+    /// The width the layout gave it, in physical px; the pane may be
+    /// narrower, and then it is drawn smaller.
+    w: u32,
+    /// The file's own pixels, held only while the picture is on screen (to
+    /// scale again when the pane's width changes); None once it is off.
+    full: Option<image::RgbaImage>,
+    /// It scaled to the width it was last drawn at.
+    scaled: Option<ImageBuf>,
+    /// The file would not decode: drawn as nothing, not tried again.
+    failed: bool,
+}
+
+/// The widest the reading view lays a picture out, in ems of body text.
+const MD_IMAGE_EMS: f32 = 40.0;
 
 /// One styling decision for a run of display text.
 #[derive(Clone, Default)]
@@ -1345,6 +1371,8 @@ struct MdStyle {
     italic: bool,
     /// Heading size as a multiple of the base px (None = body size).
     size_scale: Option<f32>,
+    /// The line's height in px, whatever the text: a picture's line.
+    line_px: Option<f32>,
 }
 
 /// The px the editor lays body text at (font size × UI scale) — the same
@@ -1428,7 +1456,23 @@ fn md_layout_source(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(std
 /// READING view: a WYSIWYG display string with markup stripped and structural
 /// glyphs baked in, plus its styled spans. Paragraphs reflow (soft breaks →
 /// spaces); the pane wraps them to width.
+#[cfg(test)]
 fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(std::ops::Range<usize>, MdStyle)>) {
+    let (text, spans, _) = md_layout_reading_with_images(theme, src, &|_| None);
+    (text, spans)
+}
+
+/// The reading view, with its pictures: `size` gives an image's url the
+/// size it is laid out at, (width, height) in px, or None when it cannot be
+/// read — then its alt text stands in, as it did before pictures were
+/// drawn. Each picture is a line of its own, as tall as it is; the third
+/// value is (line, url, width) for each.
+#[allow(clippy::type_complexity)]
+fn md_layout_reading_with_images(
+    theme: &crate::theme::Theme,
+    src: &str,
+    size: &dyn Fn(&str) -> Option<(f32, f32)>,
+) -> (String, Vec<(std::ops::Range<usize>, MdStyle)>, Vec<(usize, String, f32)>) {
     use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
     // Newline bookkeeping: `nl` ensures we're at a line start, `blank` ensures
@@ -1469,8 +1513,14 @@ fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(st
     // face, so padding lines the columns up (Kevin, 2026-11-14: :help's
     // tables ran together into one paragraph).
     let mut table: Option<MdTable> = None;
+    // The pictures laid out, and whether the text now is one's alt text (in_picture).
+    let mut images: Vec<(usize, String, f32)> = Vec::new();
+    let mut in_picture = false;
+    // Just ended a picture: a line break after it is already its line's end.
+    let mut after_picture = false;
 
     for (ev, _r) in Parser::new_ext(src, Options::ENABLE_TABLES).into_offset_iter() {
+        let after = std::mem::take(&mut after_picture);
         // Inside a table cell, text goes to the cell.
         if let Some(t) = table.as_mut() {
             let st = md_inline_style(theme, None, bold > 0 || t.in_head, italic > 0, link > 0, false, false);
@@ -1551,6 +1601,22 @@ fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(st
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
             Event::Start(Tag::Link { .. }) => link += 1,
             Event::End(TagEnd::Link) => link = link.saturating_sub(1),
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                if let Some((w, h)) = size(&dest_url) {
+                    nl(&mut out);
+                    images.push((out.matches('\n').count(), dest_url.to_string(), w));
+                    push(&mut out, &mut spans, " ", MdStyle { line_px: Some(h.ceil()), ..Default::default() });
+                    out.push('\n');
+                    in_picture = true;
+                }
+            }
+            Event::End(TagEnd::Image) => {
+                if in_picture {
+                    in_picture = false;
+                    after_picture = true;
+                    nl(&mut out);
+                }
+            }
             Event::Start(Tag::BlockQuote(_)) => {
                 blank(&mut out);
                 quote += 1;
@@ -1594,6 +1660,10 @@ fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(st
                 out.push('\n');
                 at_item = false;
             }
+            // The alt text stands in for a picture that cannot be shown;
+            // under one that can it is not drawn — a document captions its
+            // pictures itself, as GitHub's rendering expects.
+            Event::Text(_) if in_picture => {}
             Event::Text(t) => {
                 let st = md_inline_style(
                     theme,
@@ -1611,6 +1681,7 @@ fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(st
                 push(&mut out, &mut spans, &t, MdStyle { color: Some(theme.code_string), ..Default::default() });
                 at_item = false;
             }
+            Event::SoftBreak | Event::HardBreak if after => {}
             Event::SoftBreak => out.push(if code_block { '\n' } else { ' ' }),
             Event::HardBreak => out.push('\n'),
             Event::Rule => {
@@ -1624,7 +1695,7 @@ fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(st
     while out.ends_with('\n') {
         out.pop();
     }
-    (out, spans)
+    (out, spans, images)
 }
 
 /// A markdown table as it is read: rows of cells, each cell its styled runs.
@@ -1729,6 +1800,9 @@ fn md_bake(family: &str, text: &str, spans: &[(std::ops::Range<usize>, MdStyle)]
                 let hp = base_px * scale;
                 a = a.metrics(Metrics::new(hp, (hp * LEADING).round()));
             }
+            if let Some(h) = m.line_px {
+                a = a.metrics(Metrics::new(base_px, h));
+            }
             lists[i].add_span((s - ls)..(e - ls), &a);
         }
     }
@@ -1740,13 +1814,29 @@ fn md_bake(family: &str, text: &str, spans: &[(std::ops::Range<usize>, MdStyle)]
 /// and resets the cursor (open / mode toggle); false keeps the text and only
 /// re-bakes spans (a metrics-only refresh after a UI-scale change).
 fn md_render(pane: &mut Doc, fs: &mut FontSystem, family: &str, base_px: f32, replace_text: bool) {
-    let (src, reading) = match &pane.md {
-        Some(md) => (md.src.clone(), md.reading),
+    let (src, reading, dir) = match &pane.md {
+        Some(md) => (md.src.clone(), md.reading, md.dir.clone()),
         None => return,
     };
     let theme = crate::theme::get();
-    let (text, spans) =
-        if reading { md_layout_reading(&theme, &src) } else { md_layout_source(&theme, &src) };
+    // A picture is laid out at its own size (a UI px per pixel), no wider
+    // than MD_IMAGE_EMS; only its header is read here.
+    let resolve = |url: &str| match &dir {
+        Some(d) => d.join(url),
+        None => std::path::PathBuf::from(url),
+    };
+    let ui = crate::host::ui_scale();
+    let size = |url: &str| {
+        let (w, h) = image::image_dimensions(resolve(url)).ok().filter(|&(w, h)| w > 0 && h > 0)?;
+        let dw = (w as f32 * ui).min(base_px * MD_IMAGE_EMS).round().max(1.0);
+        Some((dw, dw * h as f32 / w as f32))
+    };
+    let (text, spans, images) = if reading {
+        md_layout_reading_with_images(&theme, &src, &size)
+    } else {
+        let (text, spans) = md_layout_source(&theme, &src);
+        (text, spans, Vec::new())
+    };
     if replace_text {
         pane.editor.with_buffer_mut(|buffer| {
             buffer.set_text(&text, &Attrs::new().family(Family::Name(family)), Shaping::Advanced, None);
@@ -1765,6 +1855,10 @@ fn md_render(pane: &mut Doc, fs: &mut FontSystem, family: &str, base_px: f32, re
     pane.editor.shape_as_needed(fs, false);
     if let Some(md) = &mut pane.md {
         md.applied_px = base_px;
+        md.images = images
+            .into_iter()
+            .map(|(line, url, w)| MdImage { line, path: resolve(&url), w: w as u32, full: None, scaled: None, failed: false })
+            .collect();
     }
 }
 
@@ -1773,12 +1867,17 @@ fn md_render(pane: &mut Doc, fs: &mut FontSystem, family: &str, base_px: f32, re
 /// refused and the lexer is skipped. Backs both file opens and generated
 /// docs (e.g. the key-binding browser).
 pub fn open_markdown_text(id: u32, src: &str) {
+    open_markdown_in(id, src, None);
+}
+
+/// [`open_markdown_text`], its relative image paths read from DIR.
+fn open_markdown_in(id: u32, src: &str, dir: Option<std::path::PathBuf>) {
     let px = editor_px();
     let src = src.to_string();
     with_pane(id, |fs, pane, family| {
         pane.image = None;
         pane.video = None;
-        pane.md = Some(Markdown { src, reading: false, applied_px: px });
+        pane.md = Some(Markdown { src, reading: false, applied_px: px, dir, images: Vec::new() });
         md_render(pane, fs, family, px, true);
         pane.dirty = false;
         pane.insert_run = false;
@@ -1795,7 +1894,8 @@ pub fn open_markdown_text(id: u32, src: &str) {
 pub fn open_markdown(id: u32, path: &str) -> bool {
     match std::fs::read_to_string(path) {
         Ok(src) => {
-            open_markdown_text(id, &src);
+            let dir = std::path::Path::new(path).parent().map(std::path::Path::to_path_buf);
+            open_markdown_in(id, &src, dir);
             true
         }
         Err(_) => false,
@@ -3582,6 +3682,43 @@ fn draw_modeline(
     }
 }
 
+/// Draw a reading view's picture with its top left at (`x`, `y`): as wide as
+/// it was laid out, or as the pane, AVAIL, whichever is less. Decoded the
+/// first time, and scaled again only when that width changes.
+fn draw_md_image(fb: &mut Framebuffer, img: &mut MdImage, avail: u32, x: i32, y: i32, clip: (i32, i32, i32, i32)) {
+    if img.failed {
+        return;
+    }
+    let w = img.w.min(avail).max(1);
+    if img.scaled.as_ref().is_none_or(|s| s.w != w) {
+        if img.full.is_none() {
+            match image::open(&img.path) {
+                Ok(d) => img.full = Some(d.to_rgba8()),
+                Err(_) => {
+                    img.failed = true;
+                    return;
+                }
+            }
+        }
+        let Some(full) = &img.full else { return };
+        let h = ((w as u64 * full.height() as u64) / full.width().max(1) as u64).max(1) as u32;
+        let small = image::imageops::resize(full, w, h, image::imageops::FilterType::Triangle);
+        img.scaled = Some(ImageBuf { w, h, rgba: small.into_raw() });
+    }
+    let Some(s) = &img.scaled else { return };
+    let (cx0, cy0, cx1, cy1) = clip;
+    let (x0, x1) = (x.max(cx0).max(0), (x + s.w as i32).min(cx1).min(fb.width as i32));
+    let (y0, y1) = (y.max(cy0).max(0), (y + s.h as i32).min(cy1).min(fb.height as i32));
+    for py in y0..y1 {
+        for px_ in x0..x1 {
+            let si = (((py - y) as u32 * s.w + (px_ - x) as u32) as usize) * 4;
+            let ink = ((s.rgba[si] as u32) << 16) | ((s.rgba[si + 1] as u32) << 8) | s.rgba[si + 2] as u32;
+            let idx = (py as u32 * fb.width + px_ as u32) as usize;
+            fb.pixels[idx] = crate::text::blend(fb.pixels[idx], ink, s.rgba[si + 3] as f32 / 255.0);
+        }
+    }
+}
+
 /// Blit a view-only image buffer: the decoded PNG scaled to fit the pane's
 /// interior (letterboxed, nearest-neighbor, alpha-composited over the bg),
 /// with a modeline showing the name and pixel dimensions.
@@ -3926,6 +4063,25 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
         }
         if rows.rows.len() > ROW_CACHE {
             rows.rows.retain(|_, r| r.used + 1 >= frame);
+        }
+
+        // The reading view's pictures, over the lines laid out for them.
+        if let Some(md) = pane.md.as_mut().filter(|md| md.reading && !md.images.is_empty()) {
+            let tops: Vec<(usize, f32)> = pane.editor.with_buffer(|b| {
+                let mut seen = None;
+                b.layout_runs()
+                    .filter(|r| seen.replace(r.line_i) != Some(r.line_i))
+                    .map(|r| (r.line_i, r.line_top))
+                    .collect()
+            });
+            let avail = (rect.w as f32 - 2.0 * pad).max(1.0) as u32;
+            for img in &mut md.images {
+                match tops.iter().find(|(l, _)| *l == img.line) {
+                    Some(&(_, top)) => draw_md_image(fb, img, avail, oxi, oyi + top as i32, clip),
+                    // Off screen: keep the small copy, let the file's pixels go.
+                    None => img.full = None,
+                }
+            }
         }
 
         // The line numbers, right-aligned in the gutter on each line's first
@@ -4753,6 +4909,52 @@ mod tests {
         assert_eq!(lines[r1].chars().count(), lines[r2].chars().count(), "{text}");
         assert!(text.contains("before") && text.contains("after"));
         let _ = md_bake("Monaco", &text, &spans, 14.0);
+    }
+
+    /// A picture is a line of its own, as tall as it is, and its alt text is
+    /// not drawn; one that cannot be read is its alt text.
+    #[test]
+    fn markdown_reading_view_lays_out_pictures() {
+        let theme = crate::theme::get();
+        let src = "before\n\n![The south elevation](a.png)\n*its caption*\n\n![gone](missing.png)\n\nafter\n";
+        let size = |url: &str| (url == "a.png").then_some((200.0, 120.0));
+        let (text, spans, images) = md_layout_reading_with_images(&theme, src, &size);
+        let lines: Vec<&str> = text.split('\n').collect();
+        assert_eq!(images.len(), 1, "{images:?}");
+        let (line, url, w) = &images[0];
+        assert_eq!((url.as_str(), *w), ("a.png", 200.0));
+        assert_eq!(lines[*line], " ", "the picture's line is a placeholder: {text:?}");
+        assert!(!text.contains("south elevation"), "the alt text under a picture is not drawn: {text:?}");
+        assert_eq!(lines[line + 1], "its caption", "a caption on the next source line starts its own: {text:?}");
+        assert!(text.contains("gone"), "an unreadable picture is its alt text: {text:?}");
+        let lists = md_bake("Monaco", &text, &spans, 14.0);
+        let tall = lists[*line].spans().iter().any(|(_, a)| a.metrics_opt.is_some_and(|m| Metrics::from(m).line_height == 120.0));
+        assert!(tall, "the line is as tall as the picture");
+    }
+
+    /// The reading view draws a picture's pixels, read relative to the file.
+    #[test]
+    fn markdown_reading_view_draws_pictures() {
+        let dir = std::env::temp_dir().join(format!("edit-md-image-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("pics")).unwrap();
+        let red = image::RgbaImage::from_pixel(40, 30, image::Rgba([255, 0, 0, 255]));
+        red.save(dir.join("pics/red.png")).unwrap();
+        let md = dir.join("doc.md");
+        std::fs::write(&md, "# Doc\n\n![red](pics/red.png)\n\nafter\n").unwrap();
+
+        let id = 961;
+        assert!(open_markdown(id, &md.to_string_lossy()));
+        let mut fb = Framebuffer::new(300, 300);
+        let rect = Rect { x: 0, y: 0, w: 300, h: 300 };
+        let reds = |fb: &Framebuffer| fb.pixels.iter().filter(|&&p| p & 0xffffff == 0xff0000).count();
+        draw(id, &mut fb, rect, false);
+        assert_eq!(reds(&fb), 0, "the source view shows the link, not the picture");
+        assert_eq!(toggle_markdown_reading(id), 1);
+        draw(id, &mut fb, rect, false);
+        let scale = crate::host::ui_scale();
+        let want = ((40.0 * scale).round() * (30.0 * scale).round()) as usize;
+        assert!(reds(&fb) >= want * 9 / 10, "the picture drawn at its size: {} of {want}", reds(&fb));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
