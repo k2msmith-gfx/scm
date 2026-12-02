@@ -1180,6 +1180,26 @@ mod backend_tests {
         s.call("(remote-stop)");
     }
 
+    /// (doc 'VERB) at the REPL of a REAL ray: the verb's docstring a line a
+    /// row, as ,describe shows it, and not the one written string its value
+    /// is. Ignored: it needs the `ray` on PATH.
+    #[test]
+    #[ignore]
+    fn doc_at_the_repl_of_a_real_ray_is_laid_out() {
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        s.call("(ray-start) (repl-focus)");
+        for c in "(doc 'set-exposure)".chars() {
+            s.text(&c.to_string());
+        }
+        s.key("return");
+        let t: Vec<String> = crate::textpane::lines(crate::app::TRANSCRIPT).into_iter().map(|(_, l)| l).collect();
+        assert!(t.iter().any(|l| l.starts_with("Set the post-pipeline exposure gain")), "its first line: {t:?}");
+        assert!(t.iter().any(|l| l.starts_with("x   gain")), "its parameter, on a row of its own: {t:?}");
+        assert!(!t.iter().any(|l| l.contains("\\n")), "no written line break: {t:?}");
+        s.call("(remote-stop)");
+    }
+
     /// The first send from a file with no backend for it asks where to run
     /// (Kevin, 2026-11-23): a Scheme file the editor (RET) or a Scheme
     /// installed, a Lisp file whether to start SBCL; opening asks nothing.

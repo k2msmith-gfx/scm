@@ -451,6 +451,16 @@ the shell's own (edit/scm/)?"
             (not (backend-op (repl-backend) :whole?)))
         (set! *repl-history* (cons line *repl-history*))
         (repl-command line (repl-backend) repl-eval-print))
+      ; (doc 'NAME) is ,describe NAME: its lines as lines, not a written
+      ; string.
+      ; Only a name the backend can describe: any other is evaluated, as
+      ; every line is.
+      ((and (string=? *repl-pending* "") (not (repl-guile?)) (not (backend-op (repl-backend) :whole?))
+            (let ((name (repl-doc-line line)))
+              (and name ((or (backend-op (repl-backend) :doc) %doc-of) name) name)))
+        => (lambda (name)
+             (set! *repl-history* (cons line *repl-history*))
+             (repl-command (string-append ",describe " name) (repl-backend) repl-eval-print)))
       ; More to come: by scm's reader, or by what the backend says is whole
       ; (evcxr's Rust: a bracket still open).
       ((let ((whole? (backend-op (repl-backend) :whole?)))

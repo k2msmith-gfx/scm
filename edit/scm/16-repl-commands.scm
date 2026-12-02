@@ -25,6 +25,20 @@
   (let ((t (string-trim-both line)))
     (and (> (string-length t) 1) (char=? (string-ref t 0) #\,))))
 
+(define (repl-doc-line line)
+  "The NAME a REPL line asks the doc of -- a line that is (doc 'NAME) or
+  (doc \"NAME\") -- or #f. Such a line is shown as ,describe NAME shows it:
+  doc answers a string, and a string's value is written, so its docstring
+  came out as one long line with every line break a \\n (Kevin,
+  2026-12-01)."
+  (let ((form (guard (e (#t #f)) (read (open-input-string line)))))
+    (and (pair? form) (eq? (car form) 'doc) (pair? (cdr form)) (null? (cddr form))
+         (let ((arg (cadr form)))
+           (cond ((string? arg) arg)
+                 ((and (pair? arg) (eq? (car arg) 'quote) (pair? (cdr arg)) (symbol? (cadr arg)))
+                   (symbol->string (cadr arg)))
+                 (else #f))))))
+
 (define (%written x) (let ((p (open-output-string))) (write x p) (get-output-string p)))
 
 (define (repl-command line backend eval-print)
