@@ -111,8 +111,12 @@
 
 (define (files-render)
   "Lay the tree out in its pane, keeping the selection on the same path."
-  (let ((id (*files-pane*))
-        (was (files-selected)))
+  (let* ((id (*files-pane*))
+         (was (files-selected))
+         ; Where the pane is scrolled to: clearing it goes back to the top,
+         ; and revealing the selection from there puts the row just opened
+         ; at the bottom of the column. Put back, a row in sight stays put.
+         (top (and id (%pane-scroll id 0))))
     (when (and id *files-root*)
       (set! *files-rows* (list->vector (reverse (files-collect))))
       (set! *files-sel*
@@ -127,6 +131,7 @@
           (%pane-append id (if (= i *files-sel*) "accent" (if (zero? i) "dim" "normal"))
                         (files-row-text (vector-ref *files-rows* i)))
           (loop (+ i 1))))
+      (%pane-scroll id top)
       (%pane-reveal-row id *files-sel*))))
 
 (define (files-selected)

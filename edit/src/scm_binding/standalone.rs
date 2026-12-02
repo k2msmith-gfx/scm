@@ -1087,6 +1087,47 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Opening a file from the tree leaves the tree where it was scrolled:
+    /// the tree follows the buffer on screen by laying itself out again,
+    /// and that began from the top, so the row just clicked jumped to the
+    /// bottom of the column (Kevin, 2026-12-01).
+    #[test]
+    fn opening_a_file_from_the_tree_does_not_scroll_it() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success())
+        };
+        let dir = std::env::temp_dir().join(format!("edit-files-scroll-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for i in 0..120 {
+            std::fs::write(dir.join(format!("f{i:03}.scm")), "(f)\n").unwrap();
+        }
+        if !git(&dir, &["init", "-q"]) {
+            eprintln!("git is not on the PATH: skipped");
+            return;
+        }
+        let root = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        app::resize(1000, 700, 1.0);
+        let mut s = Session::boot(None, &[format!("{root}/f000.scm")]).expect("boot");
+        // A frame, so the tree knows how many rows it shows.
+        let mut fb = crate::framebuffer::Framebuffer::new(1000, 700);
+        app::draw(&mut fb);
+        let top = |s: &mut Session| s.eval_to_string("(%pane-scroll 4 0)").unwrap();
+        // Scrolled 20 rows down, a file five rows below the top is opened.
+        s.call("(%pane-scroll 4 20)");
+        assert_eq!(top(&mut s), "20");
+        s.call("(files-select! 25) (files-activate)");
+        assert_eq!(s.eval_to_string("(buffer-path (%editor-active-buffer 1))").unwrap(), format!("\"{root}/f024.scm\""));
+        assert_eq!(top(&mut s), "20", "the tree stays where it was");
+        // A folder opened or closed lays the tree out again too.
+        s.call("(files-refresh)");
+        assert_eq!(top(&mut s), "20", "and through a refresh");
+        // A file out of sight is still brought into it.
+        s.call(&format!("(files-reveal \"{root}/f110.scm\")"));
+        assert_ne!(top(&mut s), "20", "a row out of sight is scrolled to");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// TAB at the REPL inside a string completes a file's name, as in a
     /// buffer (04-minibuffer's in-string?): (load "…/exa<TAB> descends into
     /// examples/, and a second TAB takes its one file (Kevin, 2026-11-23).
