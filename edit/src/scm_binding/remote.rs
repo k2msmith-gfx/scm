@@ -1061,6 +1061,125 @@ mod backend_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ray as the backend (Kevin, 2026-12-01): a ray scene's first send
+    /// offers ray and no other Scheme, and ray starts in the scene's
+    /// checkout; then M-. finds what ray defines — a prelude procedure in
+    /// the checkout's Scheme, a verb in the Rust file ray names
+    /// (`verb-source`), and a name with no file anywhere shows its doc from
+    /// ray's image. The ray is a stand-in serving as scm, with `verb-source`
+    /// defined in it as ray defines it, so the test needs scm on PATH.
+    #[test]
+    fn ray_starts_in_its_checkout_and_m_dot_finds_what_it_defines() {
+        if !std::process::Command::new("scm").arg("--version").output().is_ok_and(|o| o.status.success()) {
+            eprintln!("skipped: no scm on PATH");
+            return;
+        }
+        let top = std::env::temp_dir().join(format!("edit-ray-backend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&top);
+        std::fs::create_dir_all(&top).unwrap();
+        let top = top.canonicalize().unwrap();
+        let root = top.join("ray");
+        for d in ["scripts/scm", "src/api", "examples"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("scripts/scm/prelude.scm"), ";; ray's prelude\n(define (contact-sheet path)\n  path)\n").unwrap();
+        std::fs::write(root.join("src/api/output_api.rs"), "// the verbs\n#[verb]\nfn compose_sheet() {}\n").unwrap();
+        let scene = root.join("examples/scene.scm");
+        std::fs::write(&scene, "(add-sphere :at #(0 0 0) :radius 1)\n(contact-sheet 1)\n(compose-sheet 2)\n(only-there 3)\n").unwrap();
+        let far = top.join("far.scm");
+        std::fs::write(&far, "(contact-sheet 1)\n").unwrap();
+        let log = top.join("log");
+        let ray = top.join("ray-bin");
+        std::fs::write(&ray, format!("#!/bin/sh\necho \"$(pwd -P) $@\" >> {}\nfor x; do addr=$x; done\nexec scm --serve \"$addr\"\n", log.display())).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&ray, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        type S = super::super::standalone::Session;
+        s.call(&format!("(set! *ray-program* \"{}\") (set! *ask-backend-on-send* #t)", ray.display()));
+        let open = |s: &mut S, f: &std::path::Path| s.call(&format!("(open-path \"{}\")", f.display()));
+        let at = |s: &mut S| s.eval_to_string("(list (%text (buffer-basename (buffer-path (%editor-active-buffer 1)))) (car (%editor-cursor 1)))").unwrap();
+        let m_dot = |s: &mut S, line: usize| {
+            s.call(&format!("(%editor-goto-line 1 {line}) (%editor-act 1 \"right\") (find-definition-at-point)"));
+        };
+        let echo = || crate::textpane::lines(crate::app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+
+        // With no ray, a verb has nowhere to be found.
+        open(&mut s, &scene);
+        assert_eq!(s.eval_to_string("(buffer-scheme)").unwrap(), "\"ray\"", "a ray scene's Scheme is ray");
+        m_dot(&mut s, 2);
+        assert_eq!(echo(), "no definition of compose-sheet in this scene's files or the preludes");
+
+        // The first send offers ray, and only ray; r starts it in the checkout.
+        s.call("(%editor-goto-line 1 0) (eval-defun)");
+        assert!(s.settle(10.0));
+        let q = s.eval_to_string("(%edit :prompt)").unwrap();
+        assert!(q.contains("editor (RET), ray (r)") && !q.contains("lux") && !q.contains("scm ("), "{q}");
+        s.call("((%edit :on-submit) \"r\")");
+        assert!(s.settle(30.0));
+        let addr = s.eval_to_string("(%remote-address *remote*)").unwrap();
+        let addr = addr.trim_matches('"').to_string();
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), format!("{} --serve {addr}", root.display()));
+        assert_eq!(s.eval_to_string("(buffer-runs-in (%editor-active-buffer 1))").unwrap(), format!("\"ray at {addr}\""));
+        assert_eq!(s.eval_to_string("(repl-prompt)").unwrap(), "\"ray λ > \"");
+
+        // What ray's image has and scm's does not, as ray has it.
+        let defs = format!(
+            "(define (verb-source name) (cond ((equal? name \"compose-sheet\") (list \"{0}/src/api/output_api.rs\" 3)) ((equal? name \"verb-source\") (list \"{0}/src/api/report_api.rs\" 1)) (else #f))) (define (only-there x) \"Only ray's image knows this one.\" x)",
+            root.display()
+        );
+        s.call(&format!("(%remote-eval *remote* {defs:?} #f 10)"));
+
+        // A prelude procedure, from a file outside the checkout: the tree
+        // ray says it was built in.
+        open(&mut s, &far);
+        m_dot(&mut s, 0);
+        assert_eq!(at(&mut s), "(\"prelude.scm\" 1)", "ray's prelude, where ray was built");
+        s.call("(go-back-from-definition)");
+        assert_eq!(at(&mut s), "(\"far.scm\" 0)", "M-, comes back");
+
+        // A verb: the Rust, at its fn.
+        open(&mut s, &scene);
+        m_dot(&mut s, 2);
+        assert_eq!(at(&mut s), "(\"output_api.rs\" 2)", "the verb's fn");
+        assert_eq!(s.eval_to_string("(cadr (%editor-cursor 1))").unwrap(), "3", "on its name, after `fn `");
+        assert_eq!(s.eval_to_string("(%buffer-language 1 (%editor-active-buffer 1))").unwrap(), "\"rust\"");
+        s.call("(go-back-from-definition)");
+        assert_eq!(at(&mut s), "(\"scene.scm\" 2)");
+
+        // A name with no file anywhere: its doc, from ray's image.
+        m_dot(&mut s, 3);
+        assert_eq!(at(&mut s), "(\"scene.scm\" 3)", "nowhere to go");
+        assert!(transcript().iter().any(|l| l.contains("Only ray's image knows this one.")), "{:?}", transcript());
+
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&top);
+    }
+
+    /// The same against a REAL ray, which the stand-in cannot prove: that
+    /// ray answers `verb-source` over the wire in the shape 21-ray reads.
+    /// Ignored: it needs `RAY_CHECKOUT`, a ray source tree, and the `ray`
+    /// on PATH built from it (2026-12-01 or later).
+    #[test]
+    #[ignore]
+    fn m_dot_finds_a_verb_in_a_real_ray() {
+        let checkout = std::path::PathBuf::from(std::env::var("RAY_CHECKOUT").expect("RAY_CHECKOUT: a ray source tree"));
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        s.call(&format!("(open-path \"{}\")", checkout.join("scripts/scm/species.scm").display()));
+        s.call("(%editor-set-text 1 \"(compose-sheet 1)\\n(contact-sheet 2)\\n\") (ray-start)");
+        assert!(s.eval_to_string("(buffer-runs-in (%editor-active-buffer 1))").unwrap().starts_with("\"ray at "));
+        let at = |s: &mut super::super::standalone::Session| s.eval_to_string("(%text (buffer-basename (buffer-path (%editor-active-buffer 1))))").unwrap();
+        s.call("(%editor-goto-line 1 0) (%editor-act 1 \"right\") (find-definition-at-point)");
+        assert_eq!(at(&mut s), "\"output_api.rs\"", "the verb's Rust");
+        let line = s.eval_to_string("(list-ref (string-split (%text (%editor-text 1)) \"\\n\") (car (%editor-cursor 1)))").unwrap_or_default();
+        assert!(line.contains("fn compose_sheet("), "on its fn: {line}");
+        s.call("(go-back-from-definition) (%editor-goto-line 1 1) (%editor-act 1 \"right\") (find-definition-at-point)");
+        assert_eq!(at(&mut s), "\"prelude.scm\"", "the prelude procedure's Scheme");
+        s.call("(remote-stop)");
+    }
+
     /// The first send from a file with no backend for it asks where to run
     /// (Kevin, 2026-11-23): a Scheme file the editor (RET) or a Scheme
     /// installed, a Lisp file whether to start SBCL; opening asks nothing.

@@ -34,6 +34,11 @@
 ; remote-backend's -- SBCL's lisp-backend, with its packages and breaks
 ; (27-lisp) -- and what runs once one of the kind has started.
 (define *backend-kinds* (make-hash-table equal?))   ; kind -> (lambda (conn) backend)
+; The directory a Scheme of a kind is started in, where it is not the
+; editor's own: kind -> a thunk answering it, or #f (ray's, the checkout
+; the buffer is in, so a scene's paths mean what `ray FILE` run there
+; means -- 21-ray).
+(define *scheme-dirs* (make-hash-table equal?))
 (define *backend-started* (make-hash-table equal?)) ; kind -> thunk
 
 ; Whether this HOST lets a buffer send to another process at all, as a
@@ -349,9 +354,10 @@ with its packages and breaks -- else #f."
 Attach to a REPL server already running — SLIME's slime-connect — as THE
 backend, which the REPL and every file in its language send to until M-x
 remote-stop; the one running stops. KIND names what it is (\"scm\", the
-default, \"lux\", \"guile\" for a serve.scm, \"sbcl\" for serve.lisp). `ray --tcp` serves scm on 4007 (the default),
+default, \"lux\", \"ray\", \"guile\" for a serve.scm, \"sbcl\" for serve.lisp). `ray --tcp` serves scm on 4007 (the default),
 `scm --serve HOST:PORT` anywhere, lux `--serve`. Its image is the one a
-send changes, and the one completion and describe read.
+send changes, and the one completion, describe and — for a name with no
+Scheme source, a ray verb — M-. read.
 
 It asks the server for its events: lux's errors in a frame, which come
 after the send that caused them was answered, show in the transcript and
@@ -367,8 +373,12 @@ the error pane (C-h e) as a failed send does."
 (define (buffer-scheme)
   ; The *schemes* name for this buffer's language: what remote-start offers
   ; first.
-  (let ((lang (%buffer-language (editor-pane-id) (%editor-active-buffer (editor-pane-id)))))
-    (or (any (lambda (s) (and (equal? (cadddr s) lang) (car s))) *schemes*) "scm")))
+  ; A file written for a Scheme of its own (a ray scene, 21-ray) names it.
+  (let ((lang (%buffer-language (editor-pane-id) (%editor-active-buffer (editor-pane-id))))
+        (dialect (%buffer-dialect (editor-pane-id) (%editor-active-buffer (editor-pane-id)))))
+    (or (and (assoc dialect *schemes*) dialect)
+        (any (lambda (s) (and (equal? (cadddr s) lang) (car s))) *schemes*)
+        "scm")))
 
 ; WHAT IS INSTALLED (Kevin, 2026-11-23: "should edit check to see what is
 ; installed first so that it knows possible backends that can be
@@ -413,7 +423,8 @@ $PATH?"
       (let ((missing (backend-missing name)))
         (when missing (raise missing)))
       (stop-backends)
-      (set! *remote* (%remote-start (program) 0 (args)))
+      (set! *remote* (%remote-start (program) 0 (args)
+                                    ((hash-table-ref/default *scheme-dirs* name (lambda () #f)))))
       (%remote-subscribe *remote*)
       (remote-took! name)
       *remote*)
@@ -456,13 +467,13 @@ not run and K hears why."
 (define (remote-start (which #f))
   "Start a program in a process of its own as THE backend — SLIME's M-x
 slime — which the REPL and every file in its language send to until M-x
-remote-stop; the one running stops first. Asks WHICH — scm, lux, guile or
+remote-stop; the one running stops first. Asks WHICH — scm, lux, ray, guile or
 sbcl (*schemes*), those installed, the buffer's own first — and a Scheme buffer on screen
 takes a Scheme's language. It asks the server for its events, as remote-connect does: lux's
 pauses. A loop that never ends is interrupted after *remote-timeout*
 seconds; a crash takes the server, not the editor. (remote-start
-\"guile\") asks nothing; scm-start, lux-start, guile-start and sbcl-start
-are each one."
+\"guile\") asks nothing; scm-start, lux-start, ray-start, guile-start and
+sbcl-start are each one."
   (cond
     ((%remote-refused) #f)
     (which (start-backend which))

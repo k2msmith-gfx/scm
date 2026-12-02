@@ -10,7 +10,8 @@
 ;; one this scene includes. Rebuilt on every load (note-scene-files!), a file
 ;; re-indexed when it is saved, and the buffer on screen re-indexed from its
 ;; unsaved text before a lookup, since an open buffer is the truth about
-;; itself. A name defined at the REPL, or a Rust verb, has no site.
+;; itself. A name defined at the REPL has no site; a Rust verb has none HERE,
+;; and ray is asked for it (*definition-fallbacks*, 21-ray).
 
 ; How a jump opens a file, as a FORWARD HOOK: as TEXT, in its own buffer,
 ; nothing run — the modeler's visit-scene-text also says what the file is to
@@ -35,9 +36,19 @@
       (visit-buffer (%editor-active-buffer eid)))))
 (define *visit-file* visit-file-text)
 
+; What else belongs in the index before a lookup, as thunks run by it: ray's
+; preludes, for a file in a ray checkout (21-ray).
+(define *xref-note-hooks* '())
+
+; Who else can say where a name is, asked in order when the index holds no
+; site: each (lambda (name) → sites). A ray verb is Rust, and ray says
+; where (21-ray).
+(define *definition-fallbacks* '())
+
 (define (xref-note-buffer!)
   ; The buffer on screen, from its text as it stands.
   (define eid (editor-pane-id))
+  (for-each (lambda (hook) (hook)) *xref-note-hooks*)
   (when-let ((path (buffer-path (%editor-active-buffer eid))))
     (when (string-suffix? ".scm" path)
       (%xref-update (real-file path) (%text (%editor-text eid))))))
@@ -92,8 +103,10 @@ Example: (find-definitions \"stair\")"
 
 (define (jump-to-definition name)
   "Visit where NAME is defined, remembering where you were for M-,. One
-  site jumps; several ask which, by number; none shows NAME's doc when it
-  is bound — a Rust verb or a REPL definition has no file — and says so."
+  site jumps; several ask which, by number. A name the index does not hold
+  is asked of *definition-fallbacks* — a ray verb's Rust, from ray — and
+  one with no site anywhere shows its doc when it is bound, here or in the
+  process the buffer sends to: a REPL definition has no file."
   (define eid (editor-pane-id))
   (define (go site)
     (match (%editor-cursor eid)
@@ -104,13 +117,22 @@ Example: (find-definitions \"stair\")"
   (define own (hash-table-ref/default *language-definitions*
                                       (%buffer-language eid (%editor-active-buffer eid)) #f))
   (define foreign (and (not own) (non-scheme-backend (%editor-active-buffer eid))))
+  ; The other process a Scheme buffer's names live in, while one runs.
+  (define image (and (not own) (not foreign) (running-image-backend (%editor-active-buffer eid))))
+  (define (elsewhere)
+    (let loop ((asks *definition-fallbacks*))
+      (match asks
+        (() '())
+        ((ask . rest) (let ((sites (ask name))) (if (pair? sites) sites (loop rest)))))))
   (match (cond (own (own name))
                (foreign ((or (backend-op foreign :definition-sites) (lambda (n) '())) name))
-               (else (definition-sites name)))
+               (else (let ((sites (definition-sites name))) (if (pair? sites) sites (elsewhere)))))
     (()
       (cond
         (own (echo "no definition of " name " found"))
-        ((and (not foreign) (%env-ref (string->symbol name) #f))
+        ((and (not foreign)
+              (or (%env-ref (string->symbol name) #f)
+                  (if-let ((sig-of (backend-op image :signature))) (sig-of name) #f)))
           (describe-name name)
           (echo name " has no source in this scene's files or the preludes — "
                 "built into ray, or defined at the REPL; its doc is in the REPL"))

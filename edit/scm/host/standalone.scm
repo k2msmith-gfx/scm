@@ -54,7 +54,7 @@
 ; as a separate process ... if you can have multiple backends started, I
 ; say no"). A Scheme file -- or a Guile one -- sends to the editor's own
 ; image, unless THE backend runs: the one Scheme started in a process of
-; its own (14-remote's remote-start, scm-start, lux-start, guile-start, or
+; its own (14-remote's remote-start, scm-start, lux-start, ray-start, guile-start, or
 ; remote-connect), which every Scheme file then sends to until
 ; remote-stop -- the scratch buffer too, so the REPL there talks to it. What
 ; configures the EDITOR stays in the editor's image whatever runs:
@@ -130,20 +130,24 @@ the shell's own (edit/scm/)?"
   ; ask where to run?
   (and *ask-backend-on-send*
        (eq? (*remote-allowed?*) #t)
-       (not (ray-buffer? buf))
        (not (hash-table-ref/default *backend-answered* buf #f))
-       (pair? (scheme-choices))))
+       (pair? (scheme-choices buf))))
 
-(define (scheme-choices)
-  ; The Schemes a Scheme file can be asked to start: (key . name), installed.
+(define (scheme-choices buf)
+  ; The Schemes BUF, a Scheme file, can be asked to start: (key . name),
+  ; installed. A ray scene is asked about ray and no other -- its verbs are
+  ; in no other image -- and no other file about ray.
   (let ((installed (installed-backends)))
-    (filter (lambda (kv) (member (cdr kv) installed)) '(("l" . "lux") ("s" . "scm") ("g" . "guile")))))
+    (filter (lambda (kv) (member (cdr kv) installed))
+            (if (ray-buffer? buf)
+              '(("r" . "ray"))
+              '(("l" . "lux") ("s" . "scm") ("g" . "guile"))))))
 
 (define (asking-backend buf)
   ; This image's backend, but a send asks first where it should run.
   (cons (cons :eval-async
               (lambda (src k)
-                (let ((cs (scheme-choices)))
+                (let ((cs (scheme-choices buf)))
                   (read-minibuffer
                     (string-append "Run in: editor (RET), "
                                    (string-join (map (lambda (kv) (string-append (cdr kv) " (" (car kv) ")")) cs) ", ")
@@ -327,6 +331,7 @@ the shell's own (edit/scm/)?"
                  ((backend-op (repl-backend) :whole?) "rust >> ")
                  ((repl-in? "scm") "scm λ > ")
                  ((repl-in? "lux") "lux λ > ")
+                 ((repl-in? "ray") "ray λ > ")
                  (else "scheme λ > "))))
     (if (string=? *repl-pending* "") p (make-string (string-length p) #\space))))
 
@@ -743,7 +748,7 @@ the shell's own (edit/scm/)?"
 (define (edit-greeting)
   "What the transcript says when the editor opens."
   (*transcript-append* "edit — C-x C-f opens a file, C-x C-s saves. Scheme runs in the editor's image, or in" :dim)
-  (*transcript-append* "the one Scheme M-x remote-start (scm-start, lux-start, guile-start) runs; a .lisp file in SBCL." :dim)
+  (*transcript-append* "the one Scheme M-x remote-start (scm-start, lux-start, ray-start, guile-start) runs; a .lisp file in SBCL." :dim)
   (*transcript-append* "C-M-x / C-x C-e / C-c C-b send, C-h b lists every key, C-x C-c quits." :dim)
   (*transcript-append* "This is the REPL (C-c C-z). The icons at the bottom right swap it for a terminal, or hide" :dim)
   (*transcript-append* "the panel; C-x o moves the keyboard. Right-click a pane for its menu, hold or drag for the pie." :dim)

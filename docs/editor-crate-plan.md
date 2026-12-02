@@ -946,6 +946,37 @@ asked for ([repl.md](repl.md), "Events").
     backend…, Stop the backend and Connect…. `*ask-backend-on-send*` #f in
     init.scm: no question -- a Scheme file runs here, a Lisp file's first
     send starts SBCL; the tests boot with it off.
+  - **ray is one of them again, started by hand** (Kevin, 2026-12-01:
+    "if I wanted use ray with just ~/devel/scm/edit, so when I edit a scm
+    scene with rust verbs in it, it can find them - even better if I run
+    the sceme program it's able to link with ray"). `ray-start`
+    (`(remote-start "ray")`, 21-ray) runs `*ray-program* --serve ADDR` in
+    the ray checkout the buffer is in (`*scheme-dirs*`: a kind's start
+    directory), so a scene's paths mean what `ray FILE` run there means.
+    Nothing starts it by itself, as 2026-11-23 decided: a ray scene's first
+    send asks "Run in: editor (RET), ray (r)?" -- ray and no other Scheme,
+    since its verbs are in no other image -- and no other file is asked
+    about ray. `remote-connect` still attaches to a `ray --tcp`.
+  - **M-. on what ray defines** (the same day: "what about M-. with cursor
+    on a function like compose-sheet (a rust verb)"). Completion asked the
+    connected image and M-. did not: it searched the index of Scheme text,
+    and its doc fallback tested the EDITOR's image. Now, for a name the
+    index does not hold, `jump-to-definition` asks `*definition-fallbacks*`,
+    and 21-ray's asks ray: `(verb-source NAME)` → `(path line)`, a verb ray
+    added for this (its `#[verb]` records `file!()` and the fn's `line!()`),
+    evaluated in the Scheme the buffer sends to inside a `guard`, so a scm
+    or lux answers #f -- or called in this image, where this image is
+    ray's (the modeler). The Rust file opens at the fn. ray's Scheme half
+    goes in the index before a lookup (`*xref-note-hooks*`):
+    `scripts/scm/*.scm` of the checkout the buffer is in, and of the tree
+    the connected ray says it was built in; not in the modeler, which
+    indexes its preludes itself. A name with no file anywhere -- a REPL
+    definition -- shows its doc when the buffer's image binds it, not only
+    when the editor's does. ray's path is where it was BUILT: a file that
+    is not on this machine is no site, and the doc is shown instead.
+    Tests: `ray_starts_in_its_checkout_and_m_dot_finds_what_it_defines`
+    (a stand-in ray serving as scm), and
+    `m_dot_finds_a_verb_in_a_real_ray` (ignored; `RAY_CHECKOUT`).
   - `%remote-address` answers #f once the server has closed the
     connection, so a closed lux window reads as nothing running.
   - Test: `one_backend_at_a_time_and_every_scheme_file_sends_to_it`, with
