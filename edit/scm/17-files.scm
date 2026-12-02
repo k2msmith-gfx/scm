@@ -260,6 +260,25 @@
     ((path #f depth) (open-path path) (focus-scene-editor))
     (_ #f)))
 
+(define (files-delete)
+  "Delete the selected file from the disk, once you answer y — the
+  delete key in the tree. Gone for good: it is not moved to a trash. A
+  folder is not deleted from here, nor the root. A buffer showing the file
+  stays open, and saving it writes the file again."
+  (match (and (positive? (vector-length *files-rows*)) (vector-ref *files-rows* *files-sel*))
+    ((path #t depth) (echo "delete: " (files-base path) " is a folder; only a file is deleted from the tree"))
+    ((path #f depth)
+      (read-minibuffer
+        (string-append "Delete " (files-base path) " from the disk? (y/n) ")
+        (lambda (ans)
+          (if (member (string-downcase (string-trim-both ans)) '("y" "yes"))
+            (guard (e (#t (echo "can't delete " path ": " (if (string? e) e (*show-value* e)))))
+              (delete-file path)
+              (files-render)
+              (echo "deleted " path (if (buffer-for-file path) " — its buffer is still open" "")))
+            (echo "not deleted")))))
+    (_ #f)))
+
 (define (files-reveal path)
   "Select PATH in the tree, opening the folders above it — how the tree
   follows the buffer on screen. Nothing outside the root."
@@ -311,7 +330,8 @@
 
 The tree's own keys: up/down (p/n) move, RET opens, right/left (+/-)
 expand and collapse, g reads the disk again, i shows what git ignores, r
-changes the root, . roots it at the selected folder, ^ a level up, q
+changes the root, . roots it at the selected folder, ^ a level up, delete
+(either of the two keys) deletes the selected file once you answer y, q
 gives the keyboard back. Call it once the host's tree pane exists."
   (for-each (lambda (row) (bind-key (car row) (cadr row) :files))
             (list (list "down" files-next)
@@ -328,6 +348,9 @@ gives the keyboard back. Call it once the host's tree pane exists."
                   (list "r" files-set-root)
                   (list "." files-root-here)
                   (list "^" files-root-up)
+                  ; Both: a Mac's delete key is backspace.
+                  (list "delete" files-delete)
+                  (list "backspace" files-delete)
                   (list "q" focus-scene-editor)))
   :files)
 
@@ -376,4 +399,5 @@ gives the keyboard back. Call it once the host's tree pane exists."
         (list "root here" files-root-here ".")
         (list "root up a level" files-root-up "^")
         (list "change root…" files-set-root "r")
+        (list "delete file…" files-delete "DEL")
         (list "hide the tree" toggle-files)))

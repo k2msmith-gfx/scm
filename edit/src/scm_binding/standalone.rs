@@ -1133,6 +1133,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The delete key in the tree deletes the selected file from the disk,
+    /// and only once the prompt is answered y; a folder and the root are
+    /// refused (Kevin, 2026-12-01).
+    #[test]
+    fn delete_in_the_tree_deletes_a_file_once_confirmed() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success())
+        };
+        let dir = std::env::temp_dir().join(format!("edit-files-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["a.scm", "b.scm", "c.scm", "sub/d.scm"] {
+            std::fs::write(dir.join(f), "(f)\n").unwrap();
+        }
+        if !git(&dir, &["init", "-q"]) {
+            eprintln!("git is not on the PATH: skipped");
+            return;
+        }
+        let root = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        app::resize(1000, 700, 1.0);
+        let mut s = Session::boot(None, &[format!("{root}/a.scm")]).expect("boot");
+        let selected = |s: &mut Session| s.eval_to_string("(files-selected)").unwrap();
+        let answer = |s: &mut Session, key: &str, ans: &str| {
+            s.key(key);
+            assert_eq!(app::typing(), Some(app::MINIBUFFER), "{key} asks first");
+            s.text(ans);
+            s.key("return");
+        };
+        // Rows: the root, sub, a.scm, b.scm, c.scm.
+        s.call("(files-focus) (files-select! 3)");
+        assert_eq!(selected(&mut s), format!("\"{root}/b.scm\""));
+        // n: nothing happens.
+        answer(&mut s, "delete", "n");
+        assert!(dir.join("b.scm").exists(), "answered n, the file stays");
+        // y: gone from the disk and from the tree. The Mac's delete key too.
+        s.call("(files-focus)");
+        answer(&mut s, "backspace", "y");
+        assert!(!dir.join("b.scm").exists(), "answered y, the file is deleted");
+        assert_eq!(s.eval_to_string("(%pane-row-count 4)").unwrap(), "4", "and its row is gone");
+        assert_eq!(selected(&mut s), format!("\"{root}/c.scm\""), "the selection is the row that took its place");
+        // A folder, and the root, are not deleted and nothing is asked.
+        for row in [1, 0] {
+            s.call(&format!("(files-focus) (files-select! {row})"));
+            s.key("delete");
+            assert_ne!(app::typing(), Some(app::MINIBUFFER), "row {row}: no prompt");
+        }
+        assert!(dir.join("sub/d.scm").exists() && dir.join("a.scm").exists());
+        // The menu has it.
+        assert!(s.eval_to_string("(%item-labels (hash-table-ref *menus* :files))").unwrap().contains("delete file"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// TAB at the REPL inside a string completes a file's name, as in a
     /// buffer (04-minibuffer's in-string?): (load "…/exa<TAB> descends into
     /// examples/, and a second TAB takes its one file (Kevin, 2026-11-23).
