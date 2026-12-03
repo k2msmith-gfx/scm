@@ -215,6 +215,11 @@
           #t))
       (_ #f))))
 
+; Pages a later file adds to vi's :help, between vi's own and the key
+; bindings: a list of procedures, each answering a page of markdown (28-
+; suggest adds the suggestions' page).
+(define *help-pages* '())
+
 (define (keybindings-markdown)
   "The whole keymap (global + viewport + per-pane) as a markdown document."
   (define out (open-output-string))

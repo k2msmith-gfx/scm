@@ -91,7 +91,7 @@
     (suggest-on?)                                   ; the mark
     (echo (cond ((not new) "suggestions off")
                 ((not *suggest-source*) "suggestions on — but nothing is there to ask yet (no *suggest-source*)")
-                ((member language *suggest-languages*) "suggestions on — TAB takes one, C-g drops it")
+                ((member language *suggest-languages*) "suggestions on — TAB takes one, C-g drops it · C-h s is the help")
                 (else (string-append "suggestions on — but not in a " language
                                      " buffer: only " (string-join *suggest-languages* ", ") " so far"))))
     new))
@@ -483,3 +483,77 @@
                            (number->string *suggest-taken*) " taken"
                            (if (zero? *suggest-taken-in-part*) ""
                              (string-append ", " (number->string *suggest-taken-in-part*) " words or lines of one")))))))
+
+; ── The help page (C-h s, M-x suggest-help, and a part of vi's :help) ──────
+; Written from the settings as they ARE, so a page read after an init.scm
+; has changed them says what is true here.
+(define (suggest-help-markdown)
+  "How to use suggestions as you type, as a page of markdown."
+  (define out (open-output-string))
+  (define (emit . parts) (for-each (lambda (p) (display (if (string? p) p (number->string p)) out)) parts))
+  (define (key name) (or (key-for-command name) (string-append "M-x " name)))
+  (define seconds (/ (round (/ *suggest-delay* 100.0)) 10.0))
+  (emit "# Suggestions as you type\n\n")
+  (emit "While you type, the editor can ask Claude what comes next and show the answer\n"
+        "**dimmed after the cursor**. It is not in the buffer until you take it.\n\n")
+  (emit "Here and now: **" (if (suggest-on?) "on" "off") "** in this project · model `" *suggest-model* "`"
+        (if *suggest-source* "" " · **nothing is set to answer** (no `*suggest-source*`)") "\n\n")
+  (emit "## On and off\n\n")
+  (emit "- `" (key "suggest-mode") "` — turn it on or off. Also `M-x suggest-mode`, and the mark at the\n"
+        "  right end of the strip where there is one.\n")
+  (emit "- Kept **per project** (the file's git checkout). It starts off.\n")
+  (emit "- It applies in " (string-join *suggest-languages* " and ") " buffers that have a file.\n")
+  (emit "- While it is on, each pause sends the text round the cursor to Anthropic — "
+        *suggest-send-before* " characters\n  before it and " *suggest-send-after* " after — on your subscription. Off, nothing is sent.\n\n")
+  (emit "## Getting one\n\n")
+  (emit "Type, and stop. One is asked for " seconds " s after the last key, and shows a second or\n"
+        "two after that — when the cursor is at the end of its line (or only closing\n"
+        "brackets follow it), typed characters insert (vi's insert mode, or vi off),\n"
+        "and no completion popup is up.\n\n")
+  (emit "## With one showing\n\n")
+  (emit "- `TAB` — take **all** of it, as one undo step\n")
+  (emit "- `" (key "suggest-take-word") "` — take its next **word**; the rest stays\n")
+  (emit "- `" (key "suggest-take-line") "` — take its next **line**; the rest stays\n")
+  (emit "- type what it says — the rest stays\n")
+  (emit "- type anything else — it goes, and another is asked for\n")
+  (emit "- `C-g`, `Escape`, moving or clicking — it goes\n\n")
+  (emit "With none showing, `TAB` completes and indents as ever.\n\n")
+  (emit "## What to trust\n\n")
+  (emit "- **What you see is what is inserted**: unwrapped, fitted to the brackets already\n"
+        "  in the buffer, and indented as the editor indents.\n")
+  (emit "- **It is a guess.** `TAB`'s completion popup is the exact answer for a name.\n")
+  (emit "- **A name nothing defines**: in a Scheme buffer whose sends have somewhere to go,\n"
+        "  the echo area names what a suggestion calls that nothing here defines"
+        (case *suggest-undefined*
+          ((:drop) " — and, as set here, such a suggestion is **not shown**")
+          ((:show) " — but that is **turned off** here")
+          (else ""))
+        ".\n\n")
+  (emit "## How it is doing\n\n")
+  (emit "- `M-x suggest-status` — the answers' times, how many showed, how many you took.\n")
+  (when *suggest-log-file*
+    (emit "- `" *suggest-log-file* "` — a line for each answer, each one shown and each one\n"
+          "  taken. None of your text is in it.\n"))
+  (emit "\n## Settings\n\n")
+  (emit "In your `init.scm`, as `(set! *suggest-delay* 500)`:\n\n")
+  (for-each
+    (lambda (row) (emit "- `" (car row) "` — " (cadr row) " (now `" (caddr row) "`)\n"))
+    (list (list "*suggest-delay*" "ms of no typing before one is asked for" (number->string *suggest-delay*))
+          (list "*suggest-lines*" "the most lines an answer is asked to be" (number->string *suggest-lines*))
+          (list "*suggest-stop-lines*" "where an answer that runs on anyway is stopped; 0 for never" (number->string *suggest-stop-lines*))
+          (list "*suggest-undefined*" "a suggestion calling a name nothing defines: `:note` it, `:drop` it, or `:show` it unremarked"
+                (string-append ":" (keyword->string *suggest-undefined*)))
+          (list "*suggest-languages*" "the languages it applies in" (string-join *suggest-languages* " "))
+          (list "*suggest-model*" "the model" *suggest-model*)
+          (list "*suggest-model-args*" "its flags — thinking off is what makes it answer in time" (string-join *suggest-model-args* " "))))
+  (emit "\nIf it turns itself off, the echo area says why: no `claude` to run, or a model your\nlogin does not offer.\n")
+  (get-output-string out))
+
+(define (suggest-help)
+  "How to use suggestions as you type — every key and setting, as they are
+  now — as a page in the editor (q closes it): C-h s. It is part of vi's
+  :help too."
+  (show-markdown-doc "*suggestions*" (suggest-help-markdown))
+  (echo "suggestions — q closes it"))
+(bind-key "C-h s" 'suggest-help)
+(set! *help-pages* (append *help-pages* (list suggest-help-markdown)))

@@ -805,6 +805,23 @@ clean. **Not run:** the other gates. **Not tried:** real `M-right` and
 `M-down` key presses in a window — the tests send the keys by name, and
 macOS may give Option-arrow to something else first.
 
+### A help page (2026-12-02)
+
+Kevin: "please include some instructions on how to use all the features
+of the suggester", then "yes, add it to the help pages". `C-h s` and `M-x
+suggest-help` open a page (`suggest-help-markdown`, the end of
+`28-suggest.scm`), and vi's `:help` has it between vi's own keys and the
+key bindings, through a list any later file can add to (`*help-pages*`,
+`06-help.scm`). The page is written from what IS: each command's key is
+looked up, each setting is shown with its present value, and it says
+whether the mode is on here. Turning the mode on now ends "C-h s is the
+help". `C-h b` listed the three keys already, since they are bound by
+name.
+
+**Run:** `cargo test` 784 passed (one new: the page says the keys and
+settings, and follows a rebinding and a changed setting); `cargo clippy
+--all-targets` clean. **Looked at:** a film-mode still of the page.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree

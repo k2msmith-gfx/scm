@@ -814,6 +814,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The suggester's help page says every key by the key it is bound to
+    /// and every setting as it is set, and is part of vi's :help.
+    #[test]
+    fn the_suggestions_help_page_says_the_keys_and_settings_as_they_are() {
+        let mut s = Session::boot(None, &[]).expect("boots");
+        let page = s.eval_to_string("(suggest-help-markdown)").unwrap();
+        for said in ["`M-i`", "`M-right`", "`M-down`", "`TAB`", "C-g", "suggest-status", "*suggest-delay*", "(now `300`)", "(now `:note`)", "scheme and lisp", "0.3 s after the last key", "claude-sonnet-4-6"] {
+            assert!(page.contains(said), "{said} is not on the page:\n{page}");
+        }
+        // A setting changed, a key moved: the page follows.
+        s.call("(begin (set! *suggest-delay* 800) (set! *suggest-undefined* :drop) (bind-key \"M-j\" 'suggest-take-word))");
+        let page = s.eval_to_string("(suggest-help-markdown)").unwrap();
+        assert!(page.contains("(now `800`)") && page.contains("0.8 s after") && page.contains("**not shown**"), "{page}");
+        // It opens as a page of its own, and is in :help.
+        s.key("C-h");
+        s.key("s");
+        assert_eq!(s.eval_to_string("(buffer-name (%editor-active-buffer 1))").unwrap(), "\"*suggestions*\"");
+        s.call("(ex-help)");
+        assert!(crate::editorpane::text(app::EDITOR).contains("Suggestions as you type") || s.eval_to_string("(if (member suggest-help-markdown *help-pages*) 1 0)").unwrap() == "1");
+    }
+
     /// An answer is shaped before it shows (`suggest::shape`, whose tests
     /// have the rules): here, that the shell asks for it — on the answer
     /// Kevin's first suggestion came as, between backticks and closing

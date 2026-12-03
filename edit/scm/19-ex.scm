@@ -155,8 +155,12 @@
 
 (define (ex-help)
   "vi's :help — vi's keys and ':' commands, the search and replace keys,
-  and every key binding, as one markdown page (q closes it)."
-  (show-markdown-doc "*help*" (string-append (vi-help-markdown) (keybindings-markdown)))
+  suggestions as you type, and every key binding, as one markdown page (q
+  closes it)."
+  (show-markdown-doc "*help*"
+                     (string-append (vi-help-markdown)
+                                    (apply string-append (map (lambda (page) (string-append (page) "\n---\n\n")) *help-pages*))
+                                    (keybindings-markdown)))
   (echo "help — q closes it, C-c C-v shows the source"))
 
 (define (ex-run line)

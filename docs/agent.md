@@ -265,6 +265,10 @@ until you take it. It is the same login and a different `claude`: it knows
 nothing the pane was told, has no tools, and cannot touch a file. How it
 was measured and built is [suggest-plan.md](suggest-plan.md).
 
+**In the editor, `C-h s`** (or `M-x suggest-help`) shows all of this as a
+page, with each key as it is bound and each setting as it is set; it is a
+part of vi's `:help` too.
+
 **Turning it on and off.** `M-i`, `M-x suggest-mode`, "Suggestions on /
 off" on the editor's menu, or the mark at the right end of the strip (a
 cursor and three dots; lit when on). It is kept per project and starts
