@@ -165,21 +165,98 @@
                                (cons :before (substring text 0 point))
                                (cons :after (substring text point (string-length text))))))))))
 
+; ── What a model wraps round its answer ────────────────────────────────────
+; A chat model asked for bare code does not always give it bare (Kevin,
+; 2026-12-02, of the first suggestion he took: "the code inserted was in
+; single quotes … so it didn't run until I … removed the quotes" — the
+; answer had come as `…`, which the reader takes for a quasiquote; three
+; answers in four to that request did). So before an answer is shown:
+;
+;   - a fence's lines go (``` and ```scheme);
+;   - a backtick at each end goes — no code both starts and ends with one;
+;   - closing brackets the buffer already has go: the answer may close what
+;     the form at the cursor leaves open, LESS the closers that follow the
+;     cursor on its line, and any more than that at its end are cut.
+;
+; The rest of G4's trimming — an answer left open, a blank owed before it,
+; the editor's own indentation — is not here yet.
+(define (suggest-depth text)
+  ; How many brackets TEXT opens and does not close (negative: closes more
+  ; than it opens), outside strings, `;` comments and #\x characters.
+  (let ((n (string-length text)))
+    (let loop ((i 0) (depth 0))
+      (if (>= i n)
+        depth
+        (case (string-ref text i)
+          ((#\( #\[ #\{) (loop (+ i 1) (+ depth 1)))
+          ((#\) #\] #\}) (loop (+ i 1) (- depth 1)))
+          ((#\;) (let skip ((j i)) (if (or (>= j n) (char=? (string-ref text j) #\newline)) (loop j depth) (skip (+ j 1)))))
+          ((#\") (let skip ((j (+ i 1)))
+                   (cond ((>= j n) (loop j depth))
+                         ((char=? (string-ref text j) #\\) (skip (+ j 2)))
+                         ((char=? (string-ref text j) #\") (loop (+ j 1) depth))
+                         (else (skip (+ j 1))))))
+          ((#\#) (if (and (< (+ i 1) n) (char=? (string-ref text (+ i 1)) #\\)) (loop (+ i 3) depth) (loop (+ i 1) depth)))
+          (else (loop (+ i 1) depth)))))))
+
+(define (suggest-top-form-start before)
+  ; Where the top-level form the cursor is in starts: the last bracket in
+  ; column 0 of BEFORE.
+  (let loop ((i (- (string-length before) 1)))
+    (cond ((< i 0) 0)
+          ((and (memv (string-ref before i) '(#\( #\[))
+                (or (zero? i) (char=? (string-ref before (- i 1)) #\newline)))
+           i)
+          (else (loop (- i 1))))))
+
+(define (suggest-trim text before after)
+  "TEXT, a model's answer to be inserted between BEFORE and AFTER, without
+  what it was wrapped in and without closing brackets the buffer already
+  has. \"\" when nothing is left."
+  (let* ((fenced (string-join (filter (lambda (line) (not (string-prefix? "```" (string-trim-both line))))
+                                      (string-split text "\n"))
+                              "\n"))
+         (n (string-length fenced))
+         (bare (if (and (> n 1) (char=? (string-ref fenced 0) #\`) (char=? (string-ref fenced (- n 1)) #\`))
+                 (substring fenced 1 (- n 1))
+                 fenced))
+         ; What the answer may close: the form's open brackets, less the
+         ; closers already after the cursor on its line.
+         (open (max 0 (suggest-depth (substring before (suggest-top-form-start before) (string-length before)))))
+         (following (let loop ((i 0) (k 0))
+                      (if (>= i (string-length after))
+                        k
+                        (case (string-ref after i)
+                          ((#\) #\] #\}) (loop (+ i 1) (+ k 1)))
+                          ((#\space #\tab) (loop (+ i 1) k))
+                          (else k)))))
+         (may-close (max 0 (- open following))))
+    (let cut ((s bare) (depth (suggest-depth bare)))
+      (let ((end (- (string-length s) 1)))
+        (cond ((< end 0) "")
+              ((>= depth (- may-close)) (if (string=? (string-trim-both s) "") "" s))
+              ((memv (string-ref s end) '(#\) #\] #\})) (cut (substring s 0 end) (+ depth 1)))
+              ((memv (string-ref s end) '(#\space #\tab #\newline)) (cut (substring s 0 end) depth))
+              ; Too many closers, and not at its end: not this trim's to mend.
+              (else s))))))
+
 (define (suggest-answer key text)
   "A source's answer to the request it was handed KEY with: TEXT, what to
   insert at the cursor, or #f or \"\" for nothing. It is shown as a ghost
-  if it is the request last asked and the cursor is still where and as it
-  was; otherwise it is dropped. Returns whether it shows."
+  — trimmed (suggest-trim) — if it is the request last asked and the
+  cursor is still where and as it was; otherwise it is dropped. Returns
+  whether it shows."
   (and (equal? key *suggest-asked*)
        (begin
          (set! *suggest-asked* #f)
          (match (editor-text+point)
            ((now point)
             (and (string? text)
-                 (positive? (string-length text))
                  (equal? key (suggest-key point))
                  (suggest-here? now point)
-                 (begin (%editor-set-ghost (editor-pane-id) text) #t)))))))
+                 (let ((shown (suggest-trim text (substring now 0 point) (substring now point (string-length now)))))
+                   (and (positive? (string-length shown))
+                        (begin (%editor-set-ghost (editor-pane-id) shown) #t)))))))))
 
 ; ── The typing path (09-complete calls these round an insert or a
 ;    backspace) ─────────────────────────────────────────────────────────────
@@ -246,6 +323,7 @@
   (string-append
     "You complete code in an editor as the user types. The user sends part of a file with the cursor marked <CURSOR/>.\n"
     "Reply with ONLY the text to insert at the cursor: no explanation, no markdown fence, and nothing that is already before the cursor.\n"
+    "Your reply is put into the file exactly as it is: do not wrap it in backticks or quotes.\n"
     "Complete to the end of the top-level form the cursor is in, closing the brackets it leaves open and none that already follow the cursor, and stop there.\n"
     "Use only procedures and keyword arguments that the file shows to exist."))
 

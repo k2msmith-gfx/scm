@@ -699,6 +699,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// What a model wraps its answer in is taken off before it shows, and
+    /// so are closing brackets the buffer already has (Kevin's first
+    /// suggestion came between backticks, and did not run).
+    #[test]
+    fn an_answer_is_shown_without_its_wrapping_or_the_closers_already_there() {
+        let mut s = Session::boot(None, &[]).expect("boots");
+        let trim = |s: &mut Session, text: &str, before: &str, after: &str| {
+            s.eval_to_string(&format!("(suggest-trim {} {} {})", lit(text), lit(before), lit(after))).unwrap()
+        };
+        let fib = "(define (fib n)\n  (let";
+        // The answer as it came, three times in four: between backticks,
+        // and closing both brackets the buffer already closes.
+        assert_eq!(
+            trim(&mut s, "` loop ((i 0) (a 0))\n    (if (= i n) a (loop (+ i 1) b))))`", fib, "))\n"),
+            lit(" loop ((i 0) (a 0))\n    (if (= i n) a (loop (+ i 1) b))")
+        );
+        // With no closers after the cursor it may close the form, and no more.
+        assert_eq!(trim(&mut s, " loop ((i 0))\n    i)))))", fib, "\n"), lit(" loop ((i 0))\n    i))"));
+        assert_eq!(trim(&mut s, "(* x x))", "(define (sq x)\n  ", ""), lit("(* x x))"), "an answer that is right is left alone");
+        // A fence, with or without its language.
+        assert_eq!(trim(&mut s, "```scheme\n(* x x))\n```", "(define (sq x)\n  ", ""), lit("(* x x))"));
+        // A quasiquote that is code keeps its backtick; brackets in a
+        // string, a comment or a character are not brackets.
+        assert_eq!(trim(&mut s, "`(a ,b))", "(define x\n  ", ""), lit("`(a ,b))"));
+        assert_eq!(trim(&mut s, "\")))\" #\\) ; )))\n  y)", "(define x\n  ", ""), lit("\")))\" #\\) ; )))\n  y)"));
+        // Nothing left is nothing shown.
+        assert_eq!(trim(&mut s, "``", "(f", ")"), "\"\"");
+        assert_eq!(trim(&mut s, ")", "(f x", ")"), "\"\"");
+    }
+
     /// The `claude` source, against a stand-in (docs/suggest-plan.md, G3):
     /// keys typed close together are one request, sent once they stop; its
     /// answer shows as the ghost; one for a place the cursor has left does
@@ -752,7 +782,17 @@ mod tests {
         assert_eq!(lines.len(), 1, "five keys, one request: {lines:?}");
         assert!(lines[0].contains("(define (f x) (h x<CURSOR/>)"), "the text round the cursor: {}", lines[0]);
         assert!(lines[0].contains("a.scm (scheme)") && lines[0].contains("at most 5 lines"), "{}", lines[0]);
-        let argv = std::fs::read_to_string(fake.join("argv")).unwrap();
+        // (Each process the stand-in is started as writes this afresh, the
+        // spare behind the request among them: read it once it is whole.)
+        let argv = (0..200)
+            .find_map(|_| {
+                let a = std::fs::read_to_string(fake.join("argv")).unwrap_or_default();
+                (a.ends_with("disabled\n")).then_some(a).or_else(|| {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    None
+                })
+            })
+            .unwrap_or_default();
         assert!(argv.contains("--model\nclaude-sonnet-4-6\n") && argv.ends_with("--thinking\ndisabled\n"), "{argv}");
         assert!(s.eval_to_string("(caar *suggest-times*)").unwrap().parse::<u32>().is_ok(), "each answer is timed");
 

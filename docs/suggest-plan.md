@@ -580,6 +580,32 @@ bottom); `cargo clippy --all-targets` clean. **Not run:** the other gates
 (nothing outside `edit/` changed). **Not tried:** a real window and real
 keys — the trial above drove `on-text` in film mode — and a day's use.
 
+### The first suggestion taken did not run (2026-12-02, the same evening)
+
+Kevin, having typed `(define (fib n)` and `(let`: "it filled in the rest
+of the code … and then I pressed tab but the code inserted was in single
+quotes '….' so it didn't run until I edited the code and removed the
+quotes. bug". Repeated in film mode with the same text: **three answers in
+four came between single backticks** — `` ` loop ((i 0) …))))` `` — which
+the reader takes for a quasiquote, and all four closed the two brackets
+the buffer already had after the cursor.
+
+So the part of G4's trimming that decides whether a suggestion RUNS is
+done now, in `suggest-answer`, for any source (`suggest-trim`,
+`28-suggest.scm`): a fence's lines go; a backtick at each end goes; and
+closing brackets at the answer's end beyond what it may close — the open
+brackets of the form at the cursor, less the closers that follow the
+cursor on its line — are cut. The prompt also says the reply is put in the
+file as it is. The same request, four more times: four clean answers, each
+closing exactly its own three brackets.
+
+Still G4's: an answer left OPEN (not shown, or completed), the blank owed
+before an answer, the editor's indentation, and the read check on the
+result.
+
+**Run:** `cargo test` 776 passed (one new: the trim, on the answer as it
+came); `cargo clippy --all-targets` clean.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree
