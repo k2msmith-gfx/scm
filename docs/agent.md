@@ -259,7 +259,7 @@ In `~/.config/edit/init.scm`:
 ## Suggestions as you type
 
 Apart from the pane, and off until you turn it on: while you type in a
-Scheme buffer the editor can ask Claude what comes next and show the
+Scheme or Common Lisp buffer the editor can ask Claude what comes next and show the
 answer dimmed at the cursor — a suggestion, which is not in the buffer
 until you take it. It is the same login and a different `claude`: it knows
 nothing the pane was told, has no tools, and cannot touch a file. How it
@@ -294,8 +294,10 @@ name.
 and fences a model wraps code in are taken off; closing brackets the
 buffer already has are cut; an answer that stops in the middle of a form
 is cut back to whole forms, and nothing is closed for it; its lines are
-indented as the editor indents; and scm's reader reads the result where
-it would go. One that cannot be made to fit is not shown at all.
+indented as the editor indents — Scheme's way in Scheme, Common Lisp's in
+Common Lisp; and in Scheme scm's reader reads the result where it would
+go (nothing reads Common Lisp: its brackets, strings and `|symbols|` are
+what is checked). One that cannot be made to fit is not shown at all.
 
 **Settings**, in `~/.config/edit/init.scm`:
 
@@ -305,7 +307,8 @@ it would go. One that cannot be made to fit is not shown at all.
 | `*suggest-delay*` | the pause before a request is sent, in ms (300) |
 | `*suggest-lines*` | the most lines an answer is asked for (5) |
 | `*suggest-send-before*`, `*suggest-send-after*` | how much text is sent either side of the cursor |
-| `*suggest-languages*` | where it applies (`("scheme")`) |
+| `*suggest-languages*` | where it applies (`("scheme" "lisp")`) |
+| `*suggest-language-notes*` | what a request says of each language |
 | `*suggest-system*` | the prompt |
 | `*suggest-bin*` | a `claude` by path |
 | `*suggest-file*`, `*suggest-log-file*` | where the two files below are |

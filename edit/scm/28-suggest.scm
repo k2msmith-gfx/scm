@@ -39,9 +39,11 @@
 (define (suggest-source op . args)
   (when *suggest-source* (apply *suggest-source* op args)))
 
-; The languages the mode applies in (`%buffer-language`'s names). Scheme
-; first, and only Scheme until G6.
-(define *suggest-languages* '("scheme"))
+; The languages the mode applies in (`%buffer-language`'s names): scm's
+; Scheme, and Common Lisp (G6, 2026-12-02). An answer is shaped to its
+; language's brackets, symbols and indentation (src/suggest.rs, `shape`);
+; a language with no rules there is not one to add here yet.
+(define *suggest-languages* '("scheme" "lisp"))
 
 ; ── The mode ───────────────────────────────────────────────────────────────
 (define *suggest-project* #f)    ; (buffer-path . project), the last one worked out
@@ -72,8 +74,8 @@
 
 (define (suggest-mode . on)
   "Suggestions as you type, on or off: with no argument the other of what
-  it is, with one that (#t or #f). While it is on, a pause in a Scheme
-  buffer asks for what comes next, which shows dimmed at the cursor: TAB
+  it is, with one that (#t or #f). While it is on, a pause in a Scheme or
+  Common Lisp buffer asks for what comes next, which shows dimmed at the cursor: TAB
   takes it, C-g or Escape drops it, typing what it says keeps the rest, and
   anything else replaces it. Off is off at once — what shows goes, what was
   asked is dropped, and nothing more is sent. The choice is kept per
@@ -285,8 +287,15 @@
     "You complete code in an editor as the user types. The user sends part of a file with the cursor marked <CURSOR/>.\n"
     "Reply with ONLY the text to insert at the cursor: no explanation, no markdown fence, and nothing that is already before the cursor.\n"
     "Your reply is put into the file exactly as it is: do not wrap it in backticks or quotes, and begin it with a space if the cursor is right after a finished word.\n"
-    "Complete to the end of the top-level form the cursor is in, closing the brackets it leaves open and none that already follow the cursor, and stop there.\n"
-    "Use only procedures and keyword arguments that the file shows to exist."))
+    "Complete to the end of the top-level form the cursor is in, closing the brackets it leaves open and none that already follow the cursor, and stop there."))
+
+; What a request says of its language, after the file's name: what the
+; language is, and what the model should hold to in it. Here and not in
+; the system prompt, which a process is started with — a spare started for
+; one buffer answers for the next.
+(define *suggest-language-notes*
+  '(("scheme" . "This is Scheme in the scm dialect, where :name is a keyword. Use only procedures and keyword arguments that the file shows to exist.")
+    ("lisp" . "This is Common Lisp, for SBCL. Use the standard language, and of anything else only what the file shows to exist.")))
 
 (define (suggest-prompt request)
   ; What the model is sent for REQUEST: the file's name and language, the
@@ -295,7 +304,10 @@
          (after (%alist-ref request :after ""))
          (from (max 0 (- (string-length before) *suggest-send-before*))))
     (string-append
-      "file: " (or (%alist-ref request :file #f) "") " (" (%alist-ref request :language "") ")\n\n"
+      "file: " (or (%alist-ref request :file #f) "") " (" (%alist-ref request :language "") ")\n"
+      (let ((note (assoc (%alist-ref request :language "") *suggest-language-notes*)))
+        (if note (string-append (cdr note) "\n") ""))
+      "\n"
       "Answer with at most " (number->string *suggest-lines*) " lines.\n\n"
       (substring before from (string-length before))
       "<CURSOR/>"

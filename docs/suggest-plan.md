@@ -4,7 +4,8 @@
 built"); G2 and G3 BUILT too — the mode, its switch and its keys, and the `claude`
 that answers ("G3 as built"). G4's shaping of an answer is built too ("G4, the shaping, as built").
 **What is left of G4 is measurement and use**: what to send in place of
-the signatures, and Kevin's two days with the log running.**
+the signatures, and Kevin's two days with the log running. G6's Common
+Lisp half is built too ("G6, Common Lisp, as built"); Rust is not.**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -669,6 +670,61 @@ session. The pause-to-ghost time is the answer's time plus
 **Run:** `cargo test` 780 passed, 0 failed (edit 210); `cargo clippy
 --all-targets` clean. **Not run:** the other gates (nothing outside
 `edit/` changed).
+
+## G6, Common Lisp, as built (2026-12-02)
+
+Kevin, the evening G4's shaping was pushed: "what would be required to
+make it work with sbcl and rust?", then "ok, do lisp first" — ahead of G5,
+which wants his days of use first, and of Rust, which wants G5's.
+
+`"lisp"` is in `*suggest-languages*`. What it took beyond that line:
+
+- **`shape` reads Common Lisp's brackets**: `|a (b|` is one symbol,
+  brackets and all, and a block comment nests (that for the Schemes too).
+- **A colon after a symbol is a package's**, so the blank the Schemes get
+  before a keyword there is not put: `alexandria` + `:when-let` stays one
+  symbol. After a closing bracket a keyword still gets its blank.
+- **The indentation is Common Lisp's** with nothing done for it:
+  `Language::indent` is `lisp.rs`'s, which knows a `defun`'s body from a
+  call's arguments.
+- **What a request says of its language** is a note in the REQUEST
+  (`*suggest-language-notes*`), not the system prompt: a process is
+  started with its system prompt, and a spare started for a Scheme buffer
+  answers for the Lisp one beside it. "Use only what the file shows to
+  exist" was right for ray's Scheme and wrong for a language with a
+  standard, and is now Scheme's note.
+- **No reader is asked.** scm's reader is not Common Lisp's; a running
+  SBCL could be, as Guile is for its buffers (`15-guile.scm`), and that is
+  not built. Brackets, strings and symbols are what is checked.
+
+**Measured through the editor, against the real `claude`**: twenty
+cursors cut as G0's were, one each in twenty of Kevin's files
+(`raylisp/src`, `cl-gpu`, `lisp/globe`), the standalone in film mode,
+`(suggest-ask)` at each, the ghost taken with TAB.
+
+| | of 20 |
+|---|---|
+| a suggestion showed | 20 |
+| it closed the form at the cursor | 18 (the other two ended on whole forms with the outer one still open) |
+| its first line was the file's | 5 |
+| shaping changed the answer | 12 — nine in indentation alone, three cut (closers and forms past the end; one answer cut short) |
+| `indent-defun` over the form, once taken, changed nothing | 20 |
+| wrapped in backticks or a fence | 0 |
+| the answer's time | 2.2 s in the middle, 8.4 s at worst |
+
+- **The worst was not thinking: it was length.** That answer was 25 lines,
+  asked for "at most 5". The cap is a request, and a long answer is slow
+  in proportion. What would bound it is reading the answer as it is
+  written (`--include-partial-messages`, which the agent's process
+  already uses) and ending the process at the cap; that is not built.
+- Shaping matters more here than in Scheme: 12 of 20 answers were not
+  shown as they came, and the nine re-indented are the ones Kevin asked
+  about before any of this was built.
+
+**Run:** `cargo test` 781 passed, 0 failed (one new: Common Lisp's
+shaping; the shell test asks in a `.lisp` buffer); `cargo clippy
+--all-targets` clean. **Not run:** the other gates. **Not tried:** a
+buffer with a running SBCL behind it — the suggestion does not use one.
 
 ## Decisions for Kevin
 

@@ -48,8 +48,8 @@ not to reopen.
   ghost in the pane), G2 (the mode, M-i, the keys:
   `edit/scm/28-suggest.scm`) and G3 (the `claude` that answers:
   `edit/src/suggest.rs`) built. It works in the standalone, and an answer is
-  shaped before it shows (`suggest::shape`). Left of G4: what to send
-  besides the text, and Kevin's use. Its manual is a section of
+  shaped before it shows (`suggest::shape`). Scheme and Common Lisp buffers; Rust
+  is not done. Left of G4: what to send besides the text, and Kevin's use. Its manual is a section of
   `docs/agent.md`.** Suggestions as you type in `edit`: dimmed text at the cursor that
   TAB takes, asked of a second `claude` process beside the agent pane's.
   G0's findings: the model is `claude-sonnet-4-6 --thinking disabled` (the

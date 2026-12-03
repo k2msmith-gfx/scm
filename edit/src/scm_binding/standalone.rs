@@ -530,6 +530,7 @@ mod tests {
         let file = format!("{dir}/a.scm");
         std::fs::write(&file, "(define (f x)\n(g x))\n").unwrap();
         std::fs::write(format!("{dir}/m.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(format!("{dir}/l.lisp"), "(defun f (x)\n  (g x))\n").unwrap();
         crate::editorpane::set_vi(false);
         app::resize(900, 600, 1.0);
         let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
@@ -655,6 +656,16 @@ mod tests {
         s.call("(%editor-act 1 \"buffer-end\")");
         s.text("x");
         assert_eq!(n(&mut s, "(length asked)"), so_far, "a Rust buffer");
+        // …and asked in Common Lisp, which it does (G6): the request says
+        // which language, and the prompt what to hold to in it.
+        s.call(&format!("(open-path \"{dir}/l.lisp\")"));
+        s.call("(begin (%editor-goto-line 1 0) (%editor-act 1 \"end\"))");
+        s.text(" ");
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), so_far.parse::<u32>().unwrap() + 1, "a Lisp buffer");
+        assert_eq!(n(&mut s, "(cdr (assq :language (car asked)))"), "\"lisp\"");
+        assert!(n(&mut s, "(suggest-prompt (car asked))").contains("l.lisp (lisp)\\nThis is Common Lisp, for SBCL."), "{}", n(&mut s, "(suggest-prompt (car asked))"));
+        assert_eq!(ghost(&mut s), "\"zz\"");
+        s.key("C-g");
         s.call(&format!("(open-path \"{file}\")"));
 
         // An answer that comes late is shown only where it was asked: a
@@ -777,6 +788,7 @@ mod tests {
         assert_eq!(lines.len(), 1, "five keys, one request: {lines:?}");
         assert!(lines[0].contains("(define (f x) (h x<CURSOR/>)"), "the text round the cursor: {}", lines[0]);
         assert!(lines[0].contains("a.scm (scheme)") && lines[0].contains("at most 5 lines"), "{}", lines[0]);
+        assert!(lines[0].contains("scm dialect") && lines[0].contains("that the file shows to exist"), "what to hold to in Scheme: {}", lines[0]);
         // (Each process the stand-in is started as writes this afresh, the
         // spare behind the request among them: read it once it is whole.)
         let argv = (0..200)

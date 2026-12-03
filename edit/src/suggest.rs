@@ -319,14 +319,15 @@ pub fn processes() -> usize {
 // one blank, and what cannot be made to fit is not shown.
 
 /// What of TEXT is bracket structure: each bracket outside strings,
-/// comments and characters, with its offset — and where a string or a
-/// block comment starts that never ends.
+/// comments and characters (and, in Common Lisp, `|…|` symbols), with its
+/// offset — and where a string, a block comment or such a symbol starts
+/// that never ends.
 struct Brackets {
     found: Vec<(usize, char)>,
     unended: Option<usize>,
 }
 
-fn brackets(text: &str) -> Brackets {
+fn brackets(text: &str, lisp: bool) -> Brackets {
     let b = text.as_bytes();
     let (mut found, mut unended, mut i) = (Vec::new(), None, 0);
     while i < b.len() {
@@ -348,13 +349,33 @@ fn brackets(text: &str) -> Brackets {
                     unended = Some(start);
                 }
             }
-            b'#' if b.get(i + 1) == Some(&b'|') => match text[i + 2..].find("|#") {
-                Some(end) => i += end + 3,
-                None => {
-                    unended = Some(i);
-                    i = b.len();
+            // A block comment, which nests.
+            b'#' if b.get(i + 1) == Some(&b'|') => {
+                let (start, mut deep) = (i, 1);
+                i += 2;
+                while i < b.len() && deep > 0 {
+                    match (b[i], b.get(i + 1)) {
+                        (b'#', Some(b'|')) => (deep, i) = (deep + 1, i + 2),
+                        (b'|', Some(b'#')) => (deep, i) = (deep - 1, i + 2),
+                        _ => i += 1,
+                    }
                 }
-            },
+                if deep > 0 {
+                    unended = Some(start);
+                }
+                continue;
+            }
+            // Common Lisp's `|a (b|` is one symbol, brackets and all.
+            b'|' if lisp => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'|' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                if i >= b.len() {
+                    unended = Some(start);
+                }
+            }
             // `#\(` is a character, and so is `#\space`: the one after the
             // backslash is never a bracket.
             b'#' if b.get(i + 1) == Some(&b'\\') => i += 2,
@@ -366,9 +387,9 @@ fn brackets(text: &str) -> Brackets {
 }
 
 /// How many brackets TEXT leaves open.
-fn left_open(text: &str) -> usize {
+fn left_open(text: &str, lisp: bool) -> usize {
     let mut depth = 0usize;
-    for (_, c) in brackets(text).found {
+    for (_, c) in brackets(text, lisp).found {
         match c {
             '(' | '[' | '{' => depth += 1,
             _ => depth = depth.saturating_sub(1),
@@ -416,9 +437,10 @@ fn unwrapped(text: &str) -> String {
 ///   back to before that, so what shows is whole forms. Nothing is closed
 ///   FOR it: a closer the model did not write is code nobody wrote.
 /// - **A blank is put before it** where its first character would run on
-///   from a closing bracket or a string, or an opening one or a keyword
-///   from a symbol. (A symbol after a symbol is left: it may be the rest
-///   of the word.)
+///   from a closing bracket or a string, or an opening one from a symbol
+///   — and, in the Schemes, a keyword from a symbol; in Common Lisp
+///   `pkg:name` is one symbol. (A symbol after a symbol is left: it may be
+///   the rest of the word.)
 /// - **Its lines are indented as the editor indents**, not as the model
 ///   did ([`indented`]).
 pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &str, after: &str) -> String {
@@ -426,13 +448,14 @@ pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &
     if !matches!(lang.name(), "scheme" | "guile" | "lisp") {
         return if text.trim().is_empty() { String::new() } else { text };
     }
+    let lisp = lang.name() == "lisp";
     let (form_before, _) = around(before, after);
     let following = after.chars().take_while(|c| matches!(c, ')' | ']' | '}' | ' ' | '\t')).filter(|c| !c.is_whitespace()).count();
-    let may_close = left_open(form_before).saturating_sub(following);
+    let may_close = left_open(form_before, lisp).saturating_sub(following);
     // The first closer it has no business with ends it, and so does the
     // closer that ends the form.
     let (mut own, mut closed) = (0usize, 0usize);
-    for (at, c) in brackets(&text).found {
+    for (at, c) in brackets(&text, lisp).found {
         match c {
             '(' | '[' | '{' => own += 1,
             _ if own > 0 => own -= 1,
@@ -452,7 +475,7 @@ pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &
         }
     }
     // What it opened and did not close, it does not get to start.
-    let scanned = brackets(&text);
+    let scanned = brackets(&text, lisp);
     let mut opened: Vec<usize> = Vec::new();
     for (at, c) in &scanned.found {
         match c {
@@ -474,8 +497,10 @@ pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &
     if let (Some(last), Some(first)) = (before.chars().next_back(), text.chars().next()) {
         let after_closed = matches!(last, ')' | ']' | '}' | '"') && !first.is_whitespace() && !matches!(first, ')' | ']' | '}');
         let opens_on_symbol = matches!(first, '(' | '[' | '{' | '"') && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | '\'' | '`' | ',' | '@' | '#');
-        // `add-cuboid:size` reads as one symbol; nobody means it.
-        let keyword_on_symbol = first == ':' && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | ':' | '\'' | '#');
+        // `add-cuboid:size` reads as one symbol in Scheme; nobody means it.
+        // In Common Lisp it is a symbol of a package, and `alexandria` may
+        // well be followed by `:when-let`.
+        let keyword_on_symbol = !lisp && first == ':' && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | ':' | '\'' | '#');
         if after_closed || opens_on_symbol || keyword_on_symbol {
             text.insert(0, ' ');
         }
@@ -711,6 +736,37 @@ mod tests {
         assert_eq!(shaped("(f #", "(1 2))", ""), "(1 2))");
         assert_eq!(shaped("(f x)", ")", ""), "", "a closer wants no blank — and here is one too many");
         assert_eq!(shaped("(f (g)", ")", ""), ")");
+    }
+
+    /// Common Lisp (G6): its own indenter, its own symbols, and a colon
+    /// that is a package's and not a keyword's.
+    #[test]
+    fn common_lisp_is_shaped_as_common_lisp() {
+        let lisp = |before: &str, text: &str, after: &str| shape(&crate::language::LISP, before, text, after);
+        // The body of a defun two in, a let's bindings under the first, an
+        // if's branches under its test — whatever the model gave them.
+        let shown = lisp("(defun fib (n)", "\n(let ((a 0)\n(b 1))\n        (if (zerop n)\n  a\n  (fib (1- n)))))", "");
+        assert_eq!(shown, "\n  (let ((a 0)\n        (b 1))\n    (if (zerop n)\n        a\n        (fib (1- n)))))");
+        // It is what an indenter run over the result would leave.
+        let taken = format!("(defun fib (n){shown}");
+        let lines: Vec<&str> = taken.split('\n').collect();
+        for (l, line) in lines.iter().enumerate().skip(1) {
+            assert_eq!(crate::language::LISP.indent(&lines, l, 0), line.len() - line.trim_start().len(), "line {l}: {line:?}");
+        }
+        // A package's symbol is one symbol; a keyword argument after a
+        // closing bracket still wants its blank.
+        assert_eq!(lisp("(alexandria", ":when-let ((x (f))) x)", ""), ":when-let ((x (f))) x)");
+        assert_eq!(lisp("(make-instance 'point", " :x 1 :y 2)", ""), " :x 1 :y 2)");
+        assert_eq!(lisp("(sort (copy-seq xs)", "#'< :key #'car)", ""), " #'< :key #'car)", "after a closing bracket, whatever comes");
+        assert_eq!(lisp("(f (g)", ":key 1)", ""), " :key 1)");
+        // Brackets in a |symbol|, a character and a nested block comment
+        // are not brackets; the buffer's closers are still cut.
+        assert_eq!(lisp("(defun f ()\n  (list", " '|a (b| #\\( #| a #| ) |# ) |# 1)))", "))"), " '|a (b| #\\( #| a #| ) |# ) |# 1");
+        // Cut short inside a string, a symbol or a form: whole forms only.
+        assert_eq!(lisp("(defun f ()\n  ", "(g 1)\n  (format t \"never ends", ")"), "(g 1)");
+        assert_eq!(lisp("(defun f ()\n  ", "(g 1)\n  (h '|never ends", ")"), "(g 1)");
+        // The wrapping goes, as anywhere.
+        assert_eq!(lisp("(defun sq (x)\n  ", "```lisp\n(* x x))\n```", ""), "(* x x))");
     }
 
     /// The ghost's lines are indented as the editor would indent them,
