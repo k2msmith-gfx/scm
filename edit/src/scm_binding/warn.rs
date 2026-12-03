@@ -362,6 +362,49 @@ prim! {
     }
 }
 
+/// The names TEXT uses that nothing defines — not the image the buffer
+/// visiting PATH is judged against, nor the file, the files beside it or
+/// the indexed ones — among those written from byte START up to END. None
+/// when that buffer is judged against no image: nothing is known, which is
+/// not the same as nothing being wrong.
+fn undefined_in(path: &str, text: &str, start: usize, end: usize) -> Option<Vec<String>> {
+    let place = |at: usize| {
+        let before = &text[..at.min(text.len())];
+        (before.matches('\n').count(), before.len() - before.rfind('\n').map_or(0, |i| i + 1))
+    };
+    let (from, to) = (place(start), place(end));
+    WARNER.with(|w| {
+        let w = w.borrow();
+        let facts = w.buffers.get(path).and_then(|k| w.facts.get(k))?;
+        let lines: Vec<&str> = text.split('\n').collect();
+        let mut names: Vec<String> = Vec::new();
+        for d in judge(path, text, facts) {
+            if d.start >= from && d.start < to && d.message.contains(" is not defined") {
+                let name = lines.get(d.start.0).and_then(|l| l.get(d.start.1..if d.end.0 == d.start.0 { d.end.1 } else { l.len() })).unwrap_or("").to_string();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        Some(names)
+    })
+}
+
+prim! {
+    /// `(%warn-undefined path before text after)` — the names TEXT would
+    /// bring into the buffer visiting PATH, put between BEFORE and AFTER,
+    /// that nothing defines: a list, as the buffer's own warnings judge
+    /// them (22-warnings). #f when the buffer is judged against no image,
+    /// so nothing can be said.
+    "%warn-undefined", fn warn_undefined(path: text, before: text, text: text, after: text) {
+        let whole = format!("{before}{text}{after}");
+        match undefined_in(&path, &whole, before.len(), before.len() + text.len()) {
+            Some(names) => Out::Arr(names.into_iter().map(Out::Text).collect()),
+            None => Out::Nil,
+        }
+    }
+}
+
 prim! {
     /// `(%warn-facts? key)` — whether the image KEY has been described.
     "%warn-facts?", fn warn_has_facts(key: text) {
@@ -387,6 +430,7 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         warn_facts::install(interp)?,
         warn_buffer::install(interp)?,
         warn_has_facts::install(interp)?,
+        warn_undefined::install(interp)?,
         warn_enable::install(interp)?,
     ])
 }

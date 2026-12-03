@@ -5,7 +5,8 @@ built"); G2 and G3 BUILT too — the mode, its switch and its keys, and the `cla
 that answers ("G3 as built"). G4's shaping of an answer is built too ("G4, the shaping, as built").
 **What is left of G4 is measurement and use**: what to send in place of
 the signatures, and Kevin's two days with the log running. G6's Common
-Lisp half is built too ("G6, Common Lisp, as built"); Rust is not.**
+Lisp half is built too ("G6, Common Lisp, as built"), and G5 ("G5 as
+built"); Rust is not.**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -756,6 +757,53 @@ lines at 50 ms each is stopped at five in under 1.5 s); `cargo clippy
 `pipe::tests::requests_are_answered_in_order_each_with_its_own_output`
 timed out; alone, and in the two full runs after, it passed. It does not
 touch the suggester.
+
+## G5 as built (2026-12-02)
+
+Kevin: "lets do G5 first" — ahead of Rust, and ahead of his days of use,
+which this plan had meant to wait for. So both halves are built to be
+JUDGED by that use, each with its setting and its line in the log, and
+neither is a decision taken.
+
+**Part of a suggestion.** `M-right` takes its next word and `M-down` its
+next line; the rest stays showing, and TAB still takes all of it
+(`suggest-take-word`, `suggest-take-line`, `28-suggest.scm`). Each is one
+undo step. A word is the blanks before it, any opening brackets and quote
+marks, and the token; a run of closing brackets is a word of its own. A
+line starts with the newline the ghost starts with. With no suggestion
+showing the keys do nothing, as they did before — neither was bound.
+
+**A name nothing defines.** The editor already judges a Scheme buffer for
+that as you type (E8, `22-warnings.scm`): against the image its sends go
+to, the file, the files beside it and the index. A suggestion is now
+judged the same way, as the buffer would be with it taken
+(`(%warn-undefined path before text after)`, `warn.rs`), and
+`*suggest-undefined*` says what is done with one that calls such a name:
+
+| | |
+|---|---|
+| `:note` (the default) | shown, and the echo area says "suggestion: nothing here defines NAME, …" |
+| `:drop` | not shown |
+| `:show` | shown, nothing said |
+
+`:note` and not `:drop` because the number that would justify dropping
+does not exist yet: G0's "a third of answers" was another model's, by
+another measure. The log now carries it — `shown 3 lines 1 undefined`,
+`undefined-dropped 1` — so the days of use produce it.
+
+A buffer judged against no image — sends with nowhere to go yet — has
+nothing said of its suggestions: nothing is known, which is not the same
+as nothing being wrong. Common Lisp buffers are not judged at all; E8 is
+Scheme's.
+
+Not done: the names are said, not MARKED in the ghost — the ghost is one
+ink, and a second for part of a row is the pane's to grow.
+
+**Run:** `cargo test` 783 passed, 0 failed (one new, through the shell:
+words, lines, undo, and the three settings); `cargo clippy --all-targets`
+clean. **Not run:** the other gates. **Not tried:** real `M-right` and
+`M-down` key presses in a window — the tests send the keys by name, and
+macOS may give Option-arrow to something else first.
 
 ## Decisions for Kevin
 

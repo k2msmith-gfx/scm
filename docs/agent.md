@@ -279,6 +279,7 @@ and no process is kept.
 |---|---|
 | a suggestion appears | about a third of a second after you stop typing, plus the answer: one to three seconds |
 | TAB | takes all of it, as one undo step (with none showing, TAB completes and indents as ever) |
+| M-right, M-down | takes its next word, or its next line, and leaves the rest showing |
 | typing what it says | keeps the rest of it |
 | typing anything else | drops it and asks again |
 | C-g, Escape | drops it (Escape then does what Escape does) |
@@ -299,6 +300,12 @@ Common Lisp; and in Scheme scm's reader reads the result where it would
 go (nothing reads Common Lisp: its brackets, strings and `|symbols|` are
 what is checked). One that cannot be made to fit is not shown at all.
 
+**A name nothing defines.** In a Scheme buffer whose sends have an image
+to go to, a suggestion is judged as the buffer's own warnings would judge
+it once taken, and if it calls something nothing defines the echo area
+says which names. `*suggest-undefined*` makes that `:drop` (do not show
+such a suggestion) or `:show` (say nothing).
+
 **Settings**, in `~/.config/edit/init.scm`:
 
 | variable | is |
@@ -308,6 +315,7 @@ what is checked). One that cannot be made to fit is not shown at all.
 | `*suggest-lines*` | the most lines an answer is asked for (5) |
 | `*suggest-stop-lines*` | where an answer that runs on anyway is stopped (10; 0 for never) |
 | `*suggest-send-before*`, `*suggest-send-after*` | how much text is sent either side of the cursor |
+| `*suggest-undefined*` | what is done with one that calls a name nothing defines: `:note`, `:drop` or `:show` |
 | `*suggest-languages*` | where it applies (`("scheme" "lisp")`) |
 | `*suggest-language-notes*` | what a request says of each language |
 | `*suggest-system*` | the prompt |

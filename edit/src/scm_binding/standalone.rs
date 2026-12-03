@@ -711,6 +711,109 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// G5: a word or a line of a suggestion is taken and the rest stays;
+    /// and a suggestion that calls a name nothing defines is said to, or
+    /// not shown, as the buffer's own warnings would judge it once taken.
+    #[test]
+    fn part_of_a_suggestion_is_taken_and_a_name_nothing_defines_is_said() {
+        let dir = std::env::temp_dir().join(format!("edit-suggest-g5-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        let file = format!("{dir}/a.scm");
+        std::fs::write(&file, "(define (f x)\n  (g x))\n(define (g y) y)\n").unwrap();
+        crate::editorpane::set_vi(false);
+        app::resize(900, 600, 1.0);
+        let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
+        s.call(&format!(
+            r#"(set! *suggest-file* "{dir}/suggest.scm")
+               (set! *suggest-log-file* "{dir}/log.txt")
+               (set! *suggest-read* #f)
+               (set! *suggest-states* (make-hash-table equal?))
+               (define answer "")
+               (set! *suggest-source*
+                 (lambda (op . args)
+                   (case op
+                     ((:ask) (suggest-answer (cdr (assq :key (car args))) answer))
+                     (else #f))))
+               (suggest-mode #t)"#
+        ));
+        let ghost = |s: &mut Session| s.eval_to_string("(%editor-ghost 1)").unwrap();
+        let text = |_: &mut Session| crate::editorpane::text(app::EDITOR);
+        let ask_with = |s: &mut Session, answer: &str| {
+            s.call(&format!("(set! answer {})", lit(answer)));
+            s.call("(begin (%editor-goto-line 1 1) (%editor-act 1 \"end\"))");
+            s.text(" ");
+        };
+
+        // A word at a time: its blanks with it, an opening bracket with the
+        // word it opens, closing brackets together.
+        s.call("(%editor-set-text 1 \"(define (f x)\\n  (g x)\")");
+        ask_with(&mut s, "(list 'a x)\n  (car x))");
+        assert_eq!(ghost(&mut s), lit("(list 'a x)\n  (car x))"));
+        s.key("M-right");
+        assert_eq!(ghost(&mut s), lit(" 'a x)\n  (car x))"), "the word, and its bracket");
+        assert!(text(&mut s).ends_with("(g x) (list"), "{}", text(&mut s));
+        s.key("M-right");
+        assert_eq!(ghost(&mut s), lit(" x)\n  (car x))"), "a quote goes with its datum");
+        s.key("M-right");
+        s.key("M-right");
+        assert_eq!(ghost(&mut s), lit("\n  (car x))"), "a closing bracket is a word of its own");
+        // The rest of it by the line, and then nothing is left.
+        s.key("M-down");
+        assert_eq!(ghost(&mut s), "#f");
+        assert!(text(&mut s).ends_with("(g x) (list 'a x)\n  (car x))"), "{}", text(&mut s));
+        // Each was one undo step.
+        s.call("(%editor-undo 1)");
+        assert!(text(&mut s).ends_with("(g x) (list 'a x)"), "{}", text(&mut s));
+        s.call("(%editor-undo 1)");
+        assert!(text(&mut s).ends_with("(g x) (list 'a x"), "{}", text(&mut s));
+        // A line at a time from the start; the newline it starts with is its own.
+        s.call("(%editor-set-text 1 \"(define (f x)\\n  (g x)\")");
+        ask_with(&mut s, "\n  (car x)\n  (cdr x))");
+        s.key("M-down");
+        assert_eq!(ghost(&mut s), lit("\n  (cdr x))"));
+        assert!(text(&mut s).ends_with("(g x) \n  (car x)"), "{}", text(&mut s));
+        // Typing on still types through what is left, and TAB takes it.
+        s.key("tab");
+        assert!(text(&mut s).ends_with("(car x)\n  (cdr x))"), "{}", text(&mut s));
+        // With none showing the keys are nothing.
+        let before = text(&mut s);
+        s.key("M-right");
+        s.key("M-down");
+        assert_eq!(text(&mut s), before);
+        let log = std::fs::read_to_string(format!("{dir}/log.txt")).unwrap();
+        assert_eq!(log.matches(" taken word").count(), 4, "{log}");
+        assert_eq!(log.matches(" taken line").count(), 1, "{log}");
+
+        // A name nothing defines, in a buffer judged against this image:
+        // said, and still shown.
+        s.call("(run-in-editor-image)");
+        s.call("(warnings-attach! (%editor-active-buffer 1) #t)");
+        s.call("(%editor-set-text 1 \"(define (f x)\\n  (g x)\\n(define (g y) y)\")");
+        ask_with(&mut s, "(no-such-procedure (car x) (another-one x))");
+        assert_eq!(ghost(&mut s), lit("(no-such-procedure (car x) (another-one x))"));
+        let said: Vec<String> = crate::textpane::lines(app::MINIBUFFER).into_iter().map(|(_, l)| l).collect();
+        assert!(said.iter().any(|l| l.contains("nothing here defines no-such-procedure, another-one")), "{said:?}");
+        // What the file defines further down, and what the image binds, are defined.
+        s.call("(%editor-set-text 1 \"(define (f x)\\n  (g x)\\n(define (g y) y)\")");
+        ask_with(&mut s, "(g (car x))");
+        assert_eq!(s.eval_to_string("(suggest-undefined \"(g (car x))\" \"(define (f x)\\n  (g x) \" \"\\n(define (g y) y)\")").unwrap(), "()");
+        // A buffer judged against no image: nothing is known, which is not
+        // an empty list.
+        assert_eq!(s.eval_to_string("(%warn-undefined \"/no/such/buffer.scm\" \"(f \" \"(nope)\" \")\")").unwrap(), "#f");
+        // :drop — it is not shown at all.
+        s.call("(set! *suggest-undefined* :drop)");
+        s.call("(%editor-set-text 1 \"(define (f x)\\n  (g x)\\n(define (g y) y)\")");
+        ask_with(&mut s, "(no-such-procedure x)");
+        assert_eq!(ghost(&mut s), "#f");
+        ask_with(&mut s, "(g x)");
+        assert_eq!(ghost(&mut s), lit("(g x)"), "one that calls only what exists still shows");
+        let log = std::fs::read_to_string(format!("{dir}/log.txt")).unwrap();
+        assert!(log.contains("lines 2 undefined") && log.contains("undefined-dropped 1") && log.contains("lines 0 undefined"), "{log}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An answer is shaped before it shows (`suggest::shape`, whose tests
     /// have the rules): here, that the shell asks for it — on the answer
     /// Kevin's first suggestion came as, between backticks and closing
@@ -809,7 +912,8 @@ mod tests {
         assert!(crate::editorpane::text(app::EDITOR).contains("(h xfrom claude"), "{}", crate::editorpane::text(app::EDITOR));
         let log = std::fs::read_to_string(format!("{dir}/log.txt")).unwrap();
         let said: Vec<&str> = log.lines().map(|l| l.split_once(' ').unwrap().1).collect();
-        assert!(matches!(&said[..], [answer, "shown 1 lines", "taken"] if answer.starts_with("answer ") && answer.ends_with("ms 7 thinking")), "{said:?}");
+        // (The buffer is judged, and "claude" is a name nothing defines.)
+        assert!(matches!(&said[..], [answer, "shown 1 lines 1 undefined", "taken"] if answer.starts_with("answer ") && answer.ends_with("ms 7 thinking")), "{said:?}");
 
         // Asked, and the cursor gone before the answer: it is not shown.
         s.text(" ");

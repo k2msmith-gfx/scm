@@ -75,8 +75,9 @@
 (define (suggest-mode . on)
   "Suggestions as you type, on or off: with no argument the other of what
   it is, with one that (#t or #f). While it is on, a pause in a Scheme or
-  Common Lisp buffer asks for what comes next, which shows dimmed at the cursor: TAB
-  takes it, C-g or Escape drops it, typing what it says keeps the rest, and
+  Common Lisp buffer asks for what comes next, which shows dimmed at the
+  cursor: TAB takes it (M-right a word of it, M-down a line), C-g or Escape
+  drops it, typing what it says keeps the rest, and
   anything else replaces it. Off is off at once — what shows goes, what was
   asked is dropped, and nothing more is sent. The choice is kept per
   project and starts off. M-i, M-x suggest-mode, and the mark at the right
@@ -191,6 +192,32 @@
 (define *suggest-log-file* #f)
 (define *suggest-shown* 0)
 (define *suggest-taken* 0)
+(define *suggest-taken-in-part* 0)   ; a word or a line of one (M-right, M-down)
+
+; ── A name nothing defines (G5) ────────────────────────────────────────────
+; A model does not know ray's verbs or the editor's shell, and a third of
+; one model's answers called something that does not exist (G0). The
+; editor does know: a Scheme buffer whose sends go to an image is already
+; judged against what that image binds, the file, the files beside it and
+; the index (22-warnings) — so a suggestion is judged the same way, as it
+; would be once taken. What is done with one that calls such a name:
+;
+;   :note   show it, and say which names in the echo area   (the default)
+;   :drop   do not show it
+;   :show   show it and say nothing
+;
+; A buffer judged against no image — one whose sends have nowhere to go
+; yet — says nothing either way: nothing is known of it.
+(define *suggest-undefined* :note)
+
+(define (suggest-undefined shown before after)
+  ; The names SHOWN would bring in that nothing defines: a list, or #f
+  ; where the buffer is not judged.
+  (let ((path (buffer-path (%editor-active-buffer (editor-pane-id)))))
+    (and path
+         (equal? (suggest-language) "scheme")
+         (let ((names (%warn-undefined path before shown after)))
+           (and names (%as-list names))))))
 (define (suggest-log . parts)
   (when *suggest-log-file*
     (%suggest-log (expand-home *suggest-log-file*)
@@ -210,14 +237,24 @@
             (and (string? text)
                  (equal? key (suggest-key point))
                  (suggest-here? now point)
-                 (let ((shown (suggest-trim text (substring now 0 point) (substring now point (string-length now)))))
-                   (if (positive? (string-length shown))
-                     (begin
-                       (set! *suggest-shown* (+ *suggest-shown* 1))
-                       (suggest-log "shown" (length (string-split shown "\n")) "lines")
-                       (%editor-set-ghost (editor-pane-id) shown)
-                       #t)
-                     (begin (suggest-log "nothing-fit") #f)))))))))
+                 (let* ((before (substring now 0 point))
+                        (after (substring now point (string-length now)))
+                        (shown (suggest-trim text before after))
+                        (undefined (if (positive? (string-length shown)) (suggest-undefined shown before after) #f))
+                        (lines (length (string-split shown "\n"))))
+                   (cond ((zero? (string-length shown)) (suggest-log "nothing-fit") #f)
+                         ((and (pair? undefined) (eq? *suggest-undefined* :drop))
+                          (suggest-log "undefined-dropped" (length undefined))
+                          #f)
+                         (else
+                          (set! *suggest-shown* (+ *suggest-shown* 1))
+                          (if undefined
+                            (suggest-log "shown" lines "lines" (length undefined) "undefined")
+                            (suggest-log "shown" lines "lines"))
+                          (%editor-set-ghost (editor-pane-id) shown)
+                          (when (and (pair? undefined) (eq? *suggest-undefined* :note))
+                            (echo "suggestion: nothing here defines " (string-join undefined ", ")))
+                          #t)))))))))
 
 ; ── The typing path (09-complete calls these round an insert or a
 ;    backspace) ─────────────────────────────────────────────────────────────
@@ -263,6 +300,63 @@
              #t)))))
 
 (set! *suggest-dismiss* suggest-dismiss)
+
+; ── Part of one (G5) ───────────────────────────────────────────────────────
+; TAB is all of it. M-right takes its next word and M-down its next line,
+; each as one undo step, and the rest stays showing — so a suggestion that
+; starts right and goes wrong is not all or nothing.
+(define (suggest-word-end ghost)
+  ; Where GHOST's next word ends: its leading blanks and newlines, then
+  ; either a run of closing brackets, or any opening brackets and quote
+  ; marks and the word after them.
+  (let* ((n (string-length ghost))
+         (run (lambda (i in?) (let loop ((i i)) (if (and (< i n) (in? (string-ref ghost i))) (loop (+ i 1)) i))))
+         (blank? (lambda (c) (memv c '(#\space #\tab #\newline))))
+         (closer? (lambda (c) (memv c '(#\) #\] #\}))))
+         (opener? (lambda (c) (memv c '(#\( #\[ #\{ #\' #\` #\, #\@ #\#))))
+         (start (run 0 blank?)))
+    (if (and (< start n) (closer? (string-ref ghost start)))
+      (run start closer?)
+      (run (run start opener?)
+           (lambda (c) (not (or (blank? c) (closer? c) (memv c '(#\( #\[ #\{)))))))))
+
+(define (suggest-line-end ghost)
+  ; Where GHOST's next line ends: past the newlines it starts with, up to
+  ; the next one.
+  (let* ((n (string-length ghost))
+         (start (let loop ((i 0)) (if (and (< i n) (char=? (string-ref ghost i) #\newline)) (loop (+ i 1)) i))))
+    (let loop ((i start)) (if (and (< i n) (not (char=? (string-ref ghost i) #\newline))) (loop (+ i 1)) i))))
+
+(define (suggest-take-part end-of what)
+  ; Put the ghost's text up to (END-OF ghost) into the buffer and leave the
+  ; rest showing. #f with no ghost.
+  (let* ((eid (editor-pane-id))
+         (ghost (and eid (editor-typing?) (%editor-ghost eid))))
+    (and ghost
+         (let ((end (max 1 (end-of ghost))))
+           (suggest-cancel)
+           (if (>= end (string-length ghost))
+             (begin (set! *suggest-taken* (+ *suggest-taken* 1)) (suggest-log "taken"))
+             (begin (set! *suggest-taken-in-part* (+ *suggest-taken-in-part* 1)) (suggest-log "taken" what)))
+           (%editor-act eid "paste" (substring ghost 0 end))
+           (when (< end (string-length ghost))
+             (%editor-set-ghost eid (substring ghost end (string-length ghost))))
+           #t))))
+
+(define (suggest-take-word)
+  "Take the next word of the suggestion showing — into the buffer, as one
+  undo step — and leave the rest of it showing: M-right. TAB takes all of
+  it, M-down a line. Nothing with none showing."
+  (suggest-take-part suggest-word-end "word"))
+
+(define (suggest-take-line)
+  "Take the next line of the suggestion showing and leave the rest of it
+  showing: M-down. TAB takes all of it, M-right a word. Nothing with none
+  showing."
+  (suggest-take-part suggest-line-end "line"))
+
+(bind-key "M-right" 'suggest-take-word)
+(bind-key "M-down" 'suggest-take-line)
 
 ; ── A source: `claude`, on the subscription (G3) ───────────────────────────
 ; The suggester's own process (src/suggest.rs), beside the agent's and
@@ -386,4 +480,6 @@
                            (if (zero? thought) "" (string-append " · " (number->string thought) " thought first"))
                            (if (zero? *suggest-stopped*) "" (string-append " · " (number->string *suggest-stopped*) " stopped for length"))
                            " · " (number->string *suggest-shown*) " shown, "
-                           (number->string *suggest-taken*) " taken")))))
+                           (number->string *suggest-taken*) " taken"
+                           (if (zero? *suggest-taken-in-part*) ""
+                             (string-append ", " (number->string *suggest-taken-in-part*) " words or lines of one")))))))
