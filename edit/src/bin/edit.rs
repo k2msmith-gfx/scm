@@ -395,7 +395,11 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                // No `claude` kept waiting for a suggestion nobody will ask for.
+                edit::suggest::stop();
+                event_loop.exit()
+            }
             // A film's frame is its own size, whatever the window's.
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } if self.film.is_some() => {}
             WindowEvent::Resized(size) => {

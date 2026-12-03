@@ -699,6 +699,89 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The `claude` source, against a stand-in (docs/suggest-plan.md, G3):
+    /// keys typed close together are one request, sent once they stop; its
+    /// answer shows as the ghost; one for a place the cursor has left does
+    /// not; and a model the login does not offer puts the mode off, saying
+    /// why.
+    #[test]
+    fn a_pause_in_typing_asks_claude_once_and_shows_its_answer() {
+        let bin = crate::suggest::fake_suggester("shell", "from claude");
+        let fake = bin.parent().unwrap().to_path_buf();
+        let dir = std::env::temp_dir().join(format!("edit-suggest-claude-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        let file = format!("{dir}/a.scm");
+        std::fs::write(&file, "(define (f x)\n  (g x))\n").unwrap();
+        crate::editorpane::set_vi(false);
+        app::resize(900, 600, 1.0);
+        let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
+        s.call(&format!(
+            r#"(set! *suggest-file* "{dir}/suggest.scm")
+               (set! *suggest-read* #f)
+               (set! *suggest-states* (make-hash-table equal?))
+               (set! *suggest-bin* "{}")
+               (set! *suggest-delay* 150)
+               (suggest-mode #t)"#,
+            bin.display()
+        ));
+        let sent = || std::fs::read_to_string(fake.join("stdin")).unwrap_or_default().lines().map(str::to_string).collect::<Vec<_>>();
+        let ghost = |s: &mut Session| s.eval_to_string("(%editor-ghost 1)").unwrap();
+        // Poll, as the window does when it is woken, until the ghost is WANT.
+        let comes = |s: &mut Session, want: &str| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                s.poll();
+                if s.eval_to_string("(%editor-ghost 1)").unwrap() == want {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            false
+        };
+
+        s.call("(begin (%editor-goto-line 1 0) (%editor-act 1 \"end\"))");
+        for c in [" ", "(", "h", " ", "x"] {
+            s.text(c);
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        assert_eq!(ghost(&mut s), "#f", "nothing yet: the pause has not passed");
+        assert!(comes(&mut s, "\"from claude\""), "the answer never showed");
+        let lines = sent();
+        assert_eq!(lines.len(), 1, "five keys, one request: {lines:?}");
+        assert!(lines[0].contains("(define (f x) (h x<CURSOR/>)"), "the text round the cursor: {}", lines[0]);
+        assert!(lines[0].contains("a.scm (scheme)") && lines[0].contains("at most 5 lines"), "{}", lines[0]);
+        let argv = std::fs::read_to_string(fake.join("argv")).unwrap();
+        assert!(argv.contains("--model\nclaude-sonnet-4-6\n") && argv.ends_with("--thinking\ndisabled\n"), "{argv}");
+        assert!(s.eval_to_string("(caar *suggest-times*)").unwrap().parse::<u32>().is_ok(), "each answer is timed");
+
+        // Asked, and the cursor gone before the answer: it is not shown.
+        s.text(" ");
+        s.call("(%editor-act 1 \"left\")");
+        std::thread::sleep(std::time::Duration::from_millis(600));
+        s.poll();
+        assert_eq!(ghost(&mut s), "#f", "an answer for where the cursor was");
+
+        // A model the login does not offer: off, and the reason said.
+        s.call("(%editor-act 1 \"end\")");
+        for c in "refuse".chars() {
+            s.text(&c.to_string());
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while s.eval_to_string("(suggest-on?)").unwrap() == "#t" && std::time::Instant::now() < deadline {
+            s.poll();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(s.eval_to_string("(suggest-on?)").unwrap(), "#f", "the mode is put off");
+        let said: Vec<String> = crate::textpane::lines(app::MINIBUFFER).into_iter().map(|(_, l)| l).collect();
+        assert!(said.iter().any(|l| l.contains("suggestions off") && l.contains("may not exist")), "{said:?}");
+        assert_eq!(crate::suggest::processes(), 0, "and no process is kept");
+        crate::suggest::stop();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&fake);
+    }
+
     #[test]
     fn the_standalone_session_types_sends_saves_and_draws() {
         let dir = std::env::temp_dir().join(format!("edit-standalone-{}", std::process::id()));

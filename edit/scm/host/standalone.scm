@@ -637,6 +637,8 @@ the shell's own (edit/scm/)?"
       (hash-table-set! *suggest-states* project on)
       (suggest-states-save))))
 (set! *suggest-mark* %suggest-mark)
+; Who answers: `claude`, on the subscription (28-suggest, src/suggest.rs).
+(set! *suggest-source* suggest-claude)
 
 (define *agent-session-file* "~/.config/edit/agent-sessions.scm")
 (define *agent-sessions-read* #f)

@@ -79,15 +79,18 @@ struct ImageBuf {
 /// its row is drawn after the ghost's end, where taking it would put it.
 /// Each further line gets a row of its own, and so does what is left
 /// of a line too long for the pane: `draw` moves the rows below the
-/// cursor's down to open them, so nothing of the buffer is hidden. The buffer's layout does not know, which is why a mouse press
+/// cursor's down to open them, so nothing of the buffer is hidden — and a
+/// ghost that would run past the pane's bottom has the whole text drawn
+/// higher to show it. The buffer's layout does not know, which is why a mouse press
 /// below is moved back up by the same amount (`rows`).
 struct Ghost {
     text: String,
     at: Cursor,
     /// The opened rows as the last draw laid them out, in window px: the
     /// top of the first and the height of them all. None with one line, or
-    /// not drawn.
-    rows: Option<(f32, f32)>,
+    /// not drawn. And how far the whole text was drawn RAISED so that the
+    /// ghost's last row is in the pane.
+    rows: Option<(f32, f32, f32)>,
 }
 
 struct Doc {
@@ -2464,15 +2467,25 @@ pub fn act(id: u32, kind: &str, arg: Option<&str>, x: f64, y: f64) -> Option<Str
         return None;
     }
     // Any action ends a ghost. Its further lines had opened rows the layout
-    // knows nothing of, so a press below them is moved back up to the text
-    // that was drawn there, and one on them goes to the cursor's row.
+    // knows nothing of, and the text may have been drawn raised to show
+    // them: a press is moved to the text that was drawn under it, and one
+    // on the opened rows goes to the cursor's row.
     let lifted = with_pane(id, |_, pane, _| {
         pane.acts += 1;
         pane.ghost.take()
     });
     let y = match lifted.and_then(|g| g.rows) {
-        Some((top, h)) if matches!(kind, "click" | "double-click" | "triple-click" | "drag") && y as f32 >= top => {
-            if y as f32 >= top + h { y - h as f64 } else { top as f64 - 1.0 }
+        Some((top, h, raised)) if matches!(kind, "click" | "double-click" | "triple-click" | "drag") => {
+            // Where the press is in the layout: lower by what the text was
+            // raised, and then past the opened rows.
+            let y = y + raised as f64;
+            if (y as f32) < top {
+                y
+            } else if y as f32 >= top + h {
+                y - h as f64
+            } else {
+                top as f64 - 1.0
+            }
         }
         _ => y,
     };
@@ -4165,37 +4178,49 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
         // Its rows, each with where it starts from the text's left edge:
         // a line too long for the pane is broken at the edge, as the
         // buffer's own lines are wrapped, so none of it is out of sight.
-        let ghost_rows: Vec<(f32, String)> = match (&pane.ghost, editor.cursor_position()) {
-            (Some(g), Some((x, _))) => {
-                let (wide, across) = editor.with_buffer(|b| (b.size().0.unwrap_or(0.0), b.scroll().horizontal));
-                let mut rows = Vec::new();
-                for (i, line) in g.text.split('\n').enumerate() {
-                    let mut x = if i == 0 { x as f32 } else { -across };
-                    let mut chars = line.chars().peekable();
-                    loop {
-                        let fit = (((wide - x) / advance).floor() as usize).max(1);
-                        rows.push((x, chars.by_ref().take(fit).collect::<String>()));
-                        if chars.peek().is_none() {
-                            break;
-                        }
-                        x = -across;
+        let rows_of = |editor: &Editor<'static>, text: &str| -> Vec<(f32, String)> {
+            let Some((x, _)) = editor.cursor_position() else { return Vec::new() };
+            let (wide, across) = editor.with_buffer(|b| (b.size().0.unwrap_or(0.0), b.scroll().horizontal));
+            let mut rows = Vec::new();
+            for (i, line) in text.split('\n').enumerate() {
+                let mut x = if i == 0 { x as f32 } else { -across };
+                let mut chars = line.chars().peekable();
+                loop {
+                    let fit = (((wide - x) / advance).floor() as usize).max(1);
+                    rows.push((x, chars.by_ref().take(fit).collect::<String>()));
+                    if chars.peek().is_none() {
+                        break;
                     }
+                    x = -across;
                 }
-                rows
             }
-            _ => Vec::new(),
+            rows
         };
+        let ghost_rows = pane.ghost.as_ref().map_or_else(Vec::new, |g| rows_of(editor, &g.text));
+        // Where it is drawn: the cursor's place, the height of a row, how
+        // far the rows below the cursor's are lowered to open rows for it —
+        // and how far EVERYTHING is raised so that all of it is in the
+        // pane. Typing at the end of a file is typing on the pane's last
+        // row, and the buffer cannot be scrolled past its own end, so the
+        // text is drawn higher instead, as far as keeps the cursor's row.
         let ghost_at = editor.cursor_position().filter(|_| !ghost_rows.is_empty()).map(|(x, y)| {
-            let line_h = editor.with_buffer(|b| b.metrics().line_height);
-            (x, y, line_h, (ghost_rows.len() - 1) as f32 * line_h)
+            let (line_h, tall) = editor.with_buffer(|b| (b.metrics().line_height, b.size().1.unwrap_or(0.0)));
+            let over = y as f32 + ghost_rows.len() as f32 * line_h - tall;
+            let raised = if over > 0.0 { ((over / line_h).ceil() * line_h).min(y as f32) } else { 0.0 };
+            (x, y, line_h, (ghost_rows.len() - 1) as f32 * line_h, raised)
         });
         if let Some(g) = &mut pane.ghost {
-            g.rows = ghost_at.filter(|g| g.3 > 0.0).map(|(_, y, line_h, opened)| (oy + y as f32 + line_h, opened));
+            g.rows = ghost_at
+                .filter(|g| g.3 > 0.0 || g.4 > 0.0)
+                .map(|(_, y, line_h, opened, raised)| (oy + y as f32 + line_h, opened, raised));
         }
         // How far a row whose top is TOP is drawn below where it was laid out.
         let lowered = |top: f32| match ghost_at {
-            Some((_, y, _, opened)) if top > y as f32 + 0.5 => opened as i32,
-            _ => 0,
+            // (Half a row past the cursor's top: that is a whole pixel, and a
+            // row's own top is not — at a scale of 1.5 the cursor's row can
+            // start 0.6 px below where the cursor is said to be.)
+            Some((_, y, line_h, opened, raised)) => (if top > y as f32 + line_h * 0.5 { opened } else { 0.0 } - raised) as i32,
+            None => 0,
         };
         let (font_system, swash) = (&mut state.font_system, &mut state.cache);
         editor.with_buffer(|buffer| {
@@ -4257,7 +4282,8 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
         // ink, and no longer under the ghost's start. Each piece is drawn
         // on a strip of background and copied in, which is what clips it
         // to the pane.
-        if let Some((gx, gy, line_h, _)) = ghost_at {
+        if let Some((gx, gy, line_h, _, raised)) = ghost_at {
+            let gy = gy as f32 - raised;
             let ghost_ink = crate::text::blend(bg, theme.text_ink, 0.45);
             let ascent = crate::text::mono_ascent(px);
             let drop = pane.editor.with_buffer(|b| {
@@ -4274,7 +4300,7 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
             if !tail.is_empty() {
                 let x0 = (ox + gx as f32).floor().max(0.0);
                 let w = (cx1 as f32 - x0).max(0.0) as u32;
-                blit_row(fb, &RowImage { w, h, px: vec![bg; (w * h) as usize], used: 0 }, x0 as i32, (oy + gy as f32).floor() as i32, clip);
+                blit_row(fb, &RowImage { w, h, px: vec![bg; (w * h) as usize], used: 0 }, x0 as i32, (oy + gy).floor() as i32, clip);
                 let closers = tail.chars().all(|c| matches!(c, ')' | ']' | '}' | ' ' | '\t'));
                 let (x, line) = &ghost_rows[ghost_rows.len() - 1];
                 strips.push((
@@ -4286,7 +4312,7 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
             }
             for (i, x, line, ink) in strips {
                 let x = ox + x;
-                let top = oy + gy as f32 + i as f32 * line_h;
+                let top = oy + gy + i as f32 * line_h;
                 let (fx, fy) = (x.floor(), top.floor());
                 let w = ((line.chars().count() as f32 * advance).ceil() as u32).min(fb.width);
                 if w == 0 {
@@ -4305,7 +4331,7 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
             && let Some((x, y)) = pane.editor.cursor_position()
         {
             let line_h = pane.editor.with_buffer(|b| b.metrics().line_height) as u32;
-            blend_rect(fb, x + oxi, y + oyi, 1, line_h, cursor_color, clip);
+            blend_rect(fb, x + oxi, y + oyi + lowered(y as f32), 1, line_h, cursor_color, clip);
         }
 
         // The reading view's pictures, over the lines laid out for them.
@@ -4476,6 +4502,7 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
                 let advance = crate::text::mono_metrics(px).0;
                 let line_h = (px * LEADING).round();
                 let x0 = (cx + ox as i32).max(cx0).max(0);
+                let cy = cy + lowered(cy as f32);
                 let y0 = (cy + oy as i32).max(cy0).max(0);
                 let x1 = (cx + ox as i32 + advance.ceil() as i32).min(cx1).min(fbw);
                 let y1 = (cy + oy as i32 + line_h as i32).min(cy1).min(fbh);
@@ -5648,6 +5675,48 @@ mod tests {
         set_ghost(id, "a");
         set_ghost(id, "");
         assert_eq!(ghost(id), None, "no text takes it away");
+    }
+
+    /// Typing at the end of a file is typing at the bottom of the pane: a
+    /// ghost there has the text moved up so that all of it shows, and the
+    /// cursor's row with it.
+    #[test]
+    fn a_ghost_at_the_bottom_of_the_pane_moves_the_text_up_to_show() {
+        set_vi(false);
+        crate::host::testing::reset();
+        let pid = 0;
+        let rect = Rect { x: 0, y: 0, w: 300, h: 200 };
+        crate::host::testing::set_rect(pid, rect);
+        let many: String = (0..40).map(|i| format!("(line {i})\n")).collect();
+        set_text(pid, many.trim_end());
+        act(pid, "buffer-end", None, 0.0, 0.0);
+        let mut fb = Framebuffer::new(300, 200);
+        draw(pid, &mut fb, rect, false);
+        let (line_h, tall, before) = with_pane(pid, |_, pane, _| {
+            (pane.editor.with_buffer(|b| b.metrics().line_height), pane.editor.with_buffer(|b| b.size().1.unwrap()), pane.editor.cursor_position().expect("the cursor shows").1 as f32)
+        });
+        assert!(before + 4.0 * line_h > tall, "the last line is near the pane's bottom: {before} of {tall}");
+        let mut plain = Framebuffer::new(300, 200);
+        draw(pid, &mut plain, rect, false);
+        set_ghost(pid, " one\n two\n three\n four");
+        draw(pid, &mut fb, rect, false);
+        let (_, opened, raised) = with_pane(pid, |_, pane, _| pane.ghost.as_ref().and_then(|g| g.rows)).expect("drawn");
+        assert_eq!(opened, 3.0 * line_h);
+        assert!(raised > 0.0 && before - raised >= 0.0 && before - raised + 4.0 * line_h <= tall + 0.5, "all four rows are in the pane: raised {raised}, the cursor's row at {before} of {tall}");
+        // The text is the same text, higher: the cursor's row is drawn
+        // RAISED above where it was.
+        let pad = (PAD * crate::host::ui_scale()) as usize;
+        let row = |fb: &Framebuffer, top: f32| {
+            let y = pad + top as usize;
+            // Short of the right edge, where the scrollbar's thumb is — it is the pane's, and stays.
+            (y..y + line_h as usize).flat_map(|r| fb.pixels[r * 300..r * 300 + 250].iter()).map(|p| *p as u64).sum::<u64>()
+        };
+        assert_eq!(row(&fb, before - raised - line_h), row(&plain, before - line_h), "the row above the cursor's, as it was and higher");
+        // A press on a row that was raised is a press on that line.
+        let last = cursor(pid).0;
+        act(pid, "click", None, 30.0, (pad as f32 + before - raised - line_h + line_h / 2.0) as f64);
+        assert_eq!(cursor(pid).0, last - 1, "the line drawn there");
+        assert_eq!(ghost(pid), None);
     }
 
     /// What follows the cursor on its line is drawn after the ghost's end,

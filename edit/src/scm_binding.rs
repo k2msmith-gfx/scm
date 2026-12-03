@@ -164,6 +164,7 @@ mod pipe;
 mod readcheck;
 pub mod remote;
 pub mod standalone;
+mod suggest;
 mod term;
 mod text;
 pub(crate) mod film;
@@ -302,6 +303,7 @@ pub fn install(interp: &mut scm::Interp, installed: &mut dyn FnMut(&str)) -> Res
         .chain(lsp::install(interp)?)
         .chain(warn::install(interp)?)
         .chain(agent::install(interp)?)
+        .chain(suggest::install(interp)?)
         .chain(pipe::install(interp)?)
         .chain(lisp::install(interp)?)
         .chain(readcheck::install(interp)?)

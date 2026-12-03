@@ -45,9 +45,10 @@ not to reopen.
   pane in place of its own), which is NOT done. If you change what the
   agent does, change `docs/agent.md`.
 - **`docs/suggest-plan.md`** — **G0 measured 2026-12-02, a go; G1 (the
-  ghost in the pane) and G2 (the mode, M-i, the keys:
-  `edit/scm/28-suggest.scm`) built, with no source yet to ask — that is
-  G3.** Suggestions as you type in `edit`: dimmed text at the cursor that
+  ghost in the pane), G2 (the mode, M-i, the keys:
+  `edit/scm/28-suggest.scm`) and G3 (the `claude` that answers:
+  `edit/src/suggest.rs`) built. It works in the standalone, showing the
+  model's answer untrimmed — that is G4.** Suggestions as you type in `edit`: dimmed text at the cursor that
   TAB takes, asked of a second `claude` process beside the agent pane's.
   G0's findings: the model is `claude-sonnet-4-6 --thinking disabled` (the
   5.5 models think and cannot be stopped), a spare process per request,

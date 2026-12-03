@@ -4,9 +4,10 @@
 ;## cursor and not in the buffer (`%editor-set-ghost`, the pane's) — until
 ;## TAB puts it there.
 ;##
-;## This file asks nothing of a model. Who answers is `*suggest-source*`, a
-;## procedure a later stage supplies (and a test supplies its own); with none
-;## set, the mode can be on and nothing is ever asked.
+;## Who answers is `*suggest-source*`, a procedure a HOST sets (and a test
+;## sets its own); with none set, the mode can be on and nothing is ever
+;## asked. The one source there is, `suggest-claude`, is at the end of this
+;## file.
 
 ; ── What a host supplies ───────────────────────────────────────────────────
 ; The mode is the USER's, kept per project where the agent's conversation is
@@ -222,3 +223,101 @@
              #t)))))
 
 (set! *suggest-dismiss* suggest-dismiss)
+
+; ── A source: `claude`, on the subscription (G3) ───────────────────────────
+; The suggester's own process (src/suggest.rs), beside the agent's and
+; sharing nothing with it but the login. A host makes it the source:
+; (set! *suggest-source* suggest-claude). What is sent and what is asked
+; for are as G0 measured them (docs/suggest-plan.md); the answer is shown
+; as it comes — trimming and the editor's own indentation are G4.
+;
+; THE MODEL IS NOT THE NEWEST, ON PURPOSE. The 5.5 models think before they
+; answer and nothing stops them: two to five seconds, sixteen at worst.
+; Sonnet 4.6 with thinking off answers in about two. Both settings are
+; yours to change, and (suggest-status) says what each answer took.
+(define *suggest-model* "claude-sonnet-4-6")
+(define *suggest-model-args* '("--thinking" "disabled"))
+(define *suggest-bin* #f)                  ; a `claude` by path, or #f for the one on PATH
+(define *suggest-delay* 300)               ; ms of no typing before a request is sent
+(define *suggest-lines* 5)                 ; the most an answer is asked to be
+(define *suggest-send-before* 6000)        ; characters before the cursor that are sent
+(define *suggest-send-after* 1200)         ; …and after it
+(define *suggest-system*
+  (string-append
+    "You complete code in an editor as the user types. The user sends part of a file with the cursor marked <CURSOR/>.\n"
+    "Reply with ONLY the text to insert at the cursor: no explanation, no markdown fence, and nothing that is already before the cursor.\n"
+    "Complete to the end of the top-level form the cursor is in, closing the brackets it leaves open and none that already follow the cursor, and stop there.\n"
+    "Use only procedures and keyword arguments that the file shows to exist."))
+
+(define (suggest-prompt request)
+  ; What the model is sent for REQUEST: the file's name and language, the
+  ; cap on the answer, and the text round the cursor, bounded.
+  (let* ((before (%alist-ref request :before ""))
+         (after (%alist-ref request :after ""))
+         (from (max 0 (- (string-length before) *suggest-send-before*))))
+    (string-append
+      "file: " (or (%alist-ref request :file #f) "") " (" (%alist-ref request :language "") ")\n\n"
+      "Answer with at most " (number->string *suggest-lines*) " lines.\n\n"
+      (substring before from (string-length before))
+      "<CURSOR/>"
+      (substring after 0 (min (string-length after) *suggest-send-after*)))))
+
+(define *suggest-sent* #f)       ; (id . key): the request the process has
+(define *suggest-times* '())     ; (ms . thinking-tokens) of each answer, newest first
+
+(define (suggest-claude op . args)
+  "The `claude` source for suggestions: see *suggest-source*."
+  (case op
+    ((:ask)
+     (let ((request (car args)))
+       (guard (e (#t (set! *suggest-sent* #f)
+                     (suggest-refused (if (string? e) e (format "~a" e)))))
+         (set! *suggest-sent*
+           (cons (%suggest-request
+                   (suggest-prompt request)
+                   (append (list "model" *suggest-model*
+                                 "delay" (number->string *suggest-delay*)
+                                 "system" *suggest-system*)
+                           (if *suggest-bin* (list "bin" *suggest-bin*) '())
+                           (append-map (lambda (a) (list "arg" a)) *suggest-model-args*)))
+                 (%alist-ref request :key #f))))))
+    ((:cancel) (set! *suggest-sent* #f) (%suggest-cancel))
+    ((:stop) (set! *suggest-sent* #f) (%suggest-stop))
+    (else #f)))
+
+(define (suggest-refused why)
+  ; It cannot be asked — no `claude`, a model the login does not offer.
+  ; Said once and the mode put off, not said again at every key.
+  (suggest-mode #f)
+  (echo "suggestions off — " why))
+
+(define (suggest-poll)
+  "Show what the suggester has answered since it was last asked: a wake
+  hook, as the agent's and a remote send's are."
+  (for-each
+    (lambda (row)
+      (match row
+        (("text" id text ms thinking)
+         (set! *suggest-times* (cons (cons ms thinking) *suggest-times*))
+         (match *suggest-sent*
+           ((sent . key) (when (= sent id) (set! *suggest-sent* #f) (suggest-answer key text)))
+           (_ #f)))
+        (("error" id why) (suggest-refused why))
+        (_ #f)))
+    (%suggest-poll)))
+(set! *wake-hooks* (cons suggest-poll *wake-hooks*))
+
+(define (suggest-status)
+  "Say how suggestions are doing: on or off here, the model, and what the
+  answers so far took — the middle one, the slowest, and how many the
+  model thought before giving, which is what a slow one is made of."
+  (let* ((times (list-sort < (map car *suggest-times*)))
+         (n (length times))
+         (seconds (lambda (ms) (string-append (number->string (/ (round (/ ms 100.0)) 10.0)) " s")))
+         (thought (length (filter (lambda (t) (positive? (cdr t))) *suggest-times*))))
+    (echo "suggestions " (if (suggest-on?) "on" "off") " · " *suggest-model*
+          (if (zero? n)
+            " · no answers yet"
+            (string-append " · " (number->string n) " answers, " (seconds (list-ref times (quotient n 2)))
+                           " in the middle, " (seconds (list-ref times (- n 1))) " at worst"
+                           (if (zero? thought) "" (string-append " · " (number->string thought) " thought first")))))))

@@ -217,7 +217,7 @@ const NO_CLAUDE: &str = "no `claude` on PATH — install Claude Code and log in 
 /// environment to the child. That is how a modeler run meant to be covered
 /// by the subscription died of "Credit balance is too low" against an API
 /// account nobody meant to bill (2026-09-22).
-fn subscription_only(cmd: &mut std::process::Command) {
+pub(crate) fn subscription_only(cmd: &mut std::process::Command) {
     cmd.env_remove("ANTHROPIC_API_KEY");
     cmd.env_remove("ANTHROPIC_AUTH_TOKEN");
     cmd.env_remove("ANTHROPIC_BASE_URL");

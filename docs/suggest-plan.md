@@ -1,8 +1,10 @@
 # Suggestions as you type in `edit` — plan, 2026-12-02
 
 **Status: G0 MEASURED (2026-12-02), a go; G1 BUILT the same day ("G1 as
-built"); G2 BUILT too ("G2 as built") — the mode, its switch and its keys, with
-nothing yet to ask; G3 onward not started.**
+built"); G2 and G3 BUILT too — the mode, its switch and its keys, and the `claude`
+that answers ("G3 as built"). **It works end to end in the standalone, with
+the model's answer shown AS IT COMES**: the trimming, the bracket check and
+the editor's indentation are G4, not started.**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -494,6 +496,89 @@ other gates (nothing outside `edit/` changed). **Not tried:** a real
 window — the tests and the stills drive `on-key` and `on-text`, so a real
 key event, and a real click on the strip's mark (`bin/edit.rs`), have not
 been pressed by anyone.
+
+## G3 as built (2026-12-02)
+
+`edit/src/suggest.rs` (the suggester: its processes, the pause, the queue
+and the wake) and four prims in `edit/src/scm_binding/suggest.rs`:
+`%suggest-request`, `%suggest-poll`, `%suggest-cancel`, `%suggest-stop`.
+The `claude` source, `suggest-claude`, at the end of
+`edit/scm/28-suggest.scm`, with its settings; the standalone makes it the
+source (`host/standalone.scm`). About 250 lines of Rust and 110 of Scheme;
+six tests against a stand-in `claude`, 200 lines. The agent's `Shared` is
+not touched: `subscription_only` became `pub(crate)` and nothing else of
+`agent.rs` changed.
+
+**How a request goes.** `(%suggest-request prompt profile)` returns an id
+at once. It ends whatever was being answered, makes sure a spare process
+is started — so its start-up overlaps the pause — and a thread sleeps
+`delay` (300 ms). If no newer request was made meanwhile it takes the
+spare, starts the next one, writes the one line and reads to the `result`.
+The answer is queued with how long it took and how many tokens the model
+thought with, the host is woken, and `(suggest-poll)` on `*wake-hooks*`
+hands it to `suggest-answer`. Then the process is ended: one request each.
+
+**Tried against the real `claude`** (the standalone in film mode, Sonnet
+4.6, `--thinking disabled`, ray's `examples/lighting/sun.scm`, text typed
+at 60 ms a key, three runs): a one-line answer showed **1.4 s** after the
+last key and a three-line one **2.8–3.0 s** after, the pause included
+(the answers themselves took 1.1–1.2 s and 2.7–2.8 s). No answer thought.
+After `(suggest-mode #f)` no `claude` of the suggester's was left running.
+
+What is not as the stage said:
+
+- **A stale request is ended by killing its process, not by an
+  interrupt.** With a process for each request there is nothing in it to
+  keep, so the interrupt G0 timed (8 ms) is not used.
+- **What cannot be asked puts the mode off, with the reason**: no `claude`
+  on the PATH, a process that dies, and the CLI's "It may not exist or you
+  may not have access to it" — which arrives as an ordinary successful
+  result, so it is matched by its words. Said once ("suggestions off —
+  …") and not at every key.
+- **`(suggest-status)`** echoes the model, how many answers there have
+  been, the middle and the worst time, and how many thought first — the
+  number G0 asked for, so a model that starts thinking shows.
+- **The settings are variables in `28-suggest.scm`**: `*suggest-model*`,
+  `*suggest-model-args*`, `*suggest-delay*`, `*suggest-lines*`,
+  `*suggest-send-before*` / `-after*` (6,000 and 1,200 characters, as G0),
+  `*suggest-system*`, `*suggest-bin*`. An `init.scm` sets them.
+- **Only the standalone has a source.** `suggest-claude` is in the shared
+  shell, and the prims are installed in both hosts, but the modeler does
+  not set `*suggest-source*` (D5).
+- **A spare is one more `claude` in memory** while the mode is on and
+  something has been typed: one waiting, and one more while an answer is
+  being written. Off, or the window closed, and there are none.
+
+**Two faults of G1's, found by using it and fixed here:**
+
+- **A ghost at the bottom of the pane is now all in it.** Typing at the
+  end of a file is typing on the pane's last row, and the first real
+  answer was drawn below the mode line. The buffer cannot be scrolled past
+  its own end, so `draw` raises the whole text by the rows the ghost needs
+  (never past the cursor's row), and a press is mapped back through it.
+- **The cursor's own row was drawn as one of the rows below it** when the
+  window's scale put its top a fraction of a pixel under where the cursor
+  is said to be (0.6 px at a scale of 1.5): its text was lowered with the
+  rest and painted over. G1's stills at 1.5 missed it by luck. No test
+  runs at a fractional scale; the fix was seen in a film-mode still.
+
+**What the real answers showed, for G4:**
+
+- **A missing blank.** After `…-1.4]` the model answered `:material
+  timber …`, and TAB made `-1.4]:material`. Where the character before
+  the cursor and the answer's first would run two tokens together, a blank
+  is owed.
+- **An answer cut off short**: three long lines ending inside
+  `(number->string x`, the same in three runs — the five-line cap, or the
+  model's own stop. The bracket check is what catches it.
+- The indentation of the second and third lines was the model's (four
+  blanks where the form wants two).
+
+**Run:** `cargo test` 775 passed, 0 failed (edit 205; seven new: five in
+`suggest.rs`, the shell against the stand-in, and the ghost at the pane's
+bottom); `cargo clippy --all-targets` clean. **Not run:** the other gates
+(nothing outside `edit/` changed). **Not tried:** a real window and real
+keys — the trial above drove `on-text` in film mode — and a day's use.
 
 ## Decisions for Kevin
 

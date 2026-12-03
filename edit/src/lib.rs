@@ -23,6 +23,7 @@ pub mod lsp;
 pub mod pipe;
 pub mod scm_binding;
 pub mod sexp;
+pub mod suggest;
 pub mod theme;
 pub mod wake;
 pub mod watch;
