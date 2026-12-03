@@ -290,7 +290,8 @@ and no process is kept.
 | moving, clicking | drops it |
 
 It is asked for only at the end of a line, or with nothing but closing
-brackets after the cursor, in a buffer that has a file, while typed
+brackets after the cursor, in a buffer that has a file or in `*scratch*`
+(whose project is the directory the editor was started in), while typed
 characters insert (vi's insert mode, or vi off) and no completion popup is
 up. It is a guess: TAB's completion popup is still the exact answer for a
 name.

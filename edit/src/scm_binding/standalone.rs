@@ -688,6 +688,21 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         s.key("C-g");
         s.call(&format!("(open-path \"{file}\")"));
 
+        // Asked in *scratch*, which has no file — its project is where the
+        // editor runs, and the mode is that project's — and in no other
+        // buffer without one.
+        s.call("(fresh-scratch)");
+        assert_eq!(n(&mut s, "(buffer-name (%editor-active-buffer 1))"), "\"*scratch*\"");
+        s.call("(suggest-mode #t)");
+        let so_far = n(&mut s, "(length asked)").parse::<u32>().unwrap();
+        s.text("(");
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), so_far + 1, "*scratch*");
+        assert_eq!(n(&mut s, "(cdr (assq :file (car asked)))"), "\"*scratch*\"");
+        assert_eq!(ghost(&mut s), "\"zz\"");
+        s.key("C-g");
+        assert_eq!(n(&mut s, "(list (suggest-scratch? (%editor-active-buffer 1)) (string-prefix? \"*scratch*\" \"*Messages*\"))"), "(#t #f)");
+        s.call(&format!("(open-path \"{file}\")"));
+
         // An answer that comes late is shown only where it was asked: a
         // movement since, and it is dropped.
         s.call("(set! wait #t)");

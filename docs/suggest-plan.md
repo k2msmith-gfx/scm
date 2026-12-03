@@ -968,6 +968,22 @@ clippy --all-targets` clean. **Not run:** the other gates (nothing
 outside `edit/` changed). **Not tried:** a real window, and a day's use —
 the stage's own exit criterion, "a day in `edit/src`", is Kevin's.
 
+### `*scratch*` is asked in too (2026-12-03)
+
+Kevin, the same day: "not getting suggestions in the *scratch* buffer
+(scm)". "The buffer has a file" was the rule ("When it asks"), there to
+keep the mode out of the editor's own fileless buffers, and it kept it
+out of the one fileless buffer that is written in. A buffer named
+`*scratch*` (or `*scratch*<2>`) is now one the mode applies to; its
+request gives that name where the file's would be. **Its project is where
+the editor was started** — `agent-project-dir`'s answer for a buffer
+with no file — so the mode is on in `*scratch*` when it is on THERE, and
+M-i in `*scratch*` turns it on there. A name nothing defines is not said
+of it: that judging goes by the file's path.
+
+**Run:** `cargo test` 786 passed (the shell test asks in `*scratch*`);
+`cargo clippy --all-targets` clean. **Not tried:** a real window.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree

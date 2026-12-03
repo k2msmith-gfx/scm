@@ -106,11 +106,19 @@
 (bind-key "M-i" 'suggest-mode)
 
 ; ── When it asks ───────────────────────────────────────────────────────────
+(define (suggest-scratch? buf)
+  ; *scratch*, or the *scratch*<2> beside it: no file, and written in as
+  ; one is (Kevin, 2026-12-03: "not getting suggestions in the *scratch*
+  ; buffer"). The other fileless buffers are the editor's own output.
+  (string-prefix? "*scratch*" (buffer-name buf)))
+
 (define (suggest-buffer?)
-  ; A buffer the mode applies to: text of one of its languages, with a file.
-  (let ((eid (editor-pane-id)))
+  ; A buffer the mode applies to: text of one of its languages, with a
+  ; file — or a scratch buffer, whose project is where the editor runs.
+  (let* ((eid (editor-pane-id))
+         (buf (%editor-active-buffer eid)))
     (and (member (suggest-language) *suggest-languages*)
-         (buffer-path (%editor-active-buffer eid))
+         (or (buffer-path buf) (suggest-scratch? buf))
          (not (editor-view-only?))
          #t)))
 
@@ -171,7 +179,8 @@
          (set! *suggest-asked* key)
          (suggest-source :ask
                          (list (cons :key key)
-                               (cons :file (buffer-path (%editor-active-buffer eid)))
+                               (cons :file (let ((buf (%editor-active-buffer eid)))
+                                             (or (buffer-path buf) (buffer-name buf))))
                                (cons :language (suggest-language))
                                (cons :before (substring text 0 point))
                                (cons :after (substring text point (string-length text))))))))))
@@ -530,7 +539,7 @@
   (emit "- `" (key "suggest-mode") "` — turn it on or off. Also `M-x suggest-mode`, and the mark at the\n"
         "  right end of the strip where there is one.\n")
   (emit "- Kept **per project** (the file's git checkout). It starts off.\n")
-  (emit "- It applies in " (suggest-languages-said) " buffers that have a file.\n")
+  (emit "- It applies in " (suggest-languages-said) " buffers that have a file,\n  and in `*scratch*`.\n")
   (emit "- While it is on, each pause sends the text round the cursor to Anthropic — "
         *suggest-send-before* " characters\n  before it and " *suggest-send-after* " after — on your subscription. Off, nothing is sent.\n\n")
   (emit "## Getting one\n\n")
