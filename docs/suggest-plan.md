@@ -1,7 +1,10 @@
 # Suggestions as you type in `edit` — plan, 2026-12-02
 
-**Status: PROPOSED. Nothing is built and nothing is measured.** Every
-size below is a guess until G0, and G0 can end the plan.
+**Status: G0 MEASURED (2026-12-02), and it is a go; nothing is built.**
+The numbers are under "G0 as measured". They change three things the plan
+said before them — the model, how the process is kept, and what the
+signatures are worth — and each place below that G0 overtook says so. The
+sizes of G1–G3 are still guesses.
 
 Kevin, 2026-12-02: *"so how do I add code-assist to my editor agent ? This
 is where as you type it suggests next lines of code"*.
@@ -81,8 +84,9 @@ that repeats what already follows the cursor, anything past a cap of lines.
 **The suggester's `claude`.** A process of its own in `suggest.rs`, built
 from `agent.rs`'s `argv`, `claude_bin`, `subscription_only`, `user_line`
 and `write_line` (made `pub(crate)`), with none of the agent's asks, tool
-calls or login. Its profile: the fast model, `system_prompt` REPLACED by a
-few lines ("continue this code; answer with the code only"), no tools, no
+calls or login. Its profile: the model G0 chose (Sonnet 4.6 with `--thinking
+disabled`, not "the fast model" — see "G0 as measured"), `system_prompt`
+REPLACED by a few lines ("continue this code; answer with the code only"), no tools, no
 MCP, `setting_sources` empty so no hook or plugin runs, one turn.
 
 One thing the agent's design gets wrong for this use: **a conversation
@@ -91,6 +95,9 @@ hundredth suggestion would be asked with ninety-nine earlier buffers in
 front of it. A process per request costs 0.6–1.3 s before the model is
 asked. The candidates are a spare process started while idle and used for
 one request, or one process recycled every N requests; G0 measures both.
+**G0: the spare.** A process left idle three seconds answers its first
+request as fast as a warm one, and one process grows by about 1,900 tokens
+a request.
 
 ## Scheme first
 
@@ -187,9 +194,161 @@ worth having whatever G0 says.
 Guessed sizes: G1 about 150 lines of Rust; G2 about 250 of Scheme; G3
 about 350 of Rust; tests as much again.
 
+## G0 as measured (2026-12-02)
+
+`claude` 2.1.303, macOS, the subscription login (`apiKeySource: none`; the
+API-key variables removed). The profile: `-p`, stream-json both ways,
+`--tools ""`, `--setting-sources ""`, `--strict-mcp-config`,
+`--disable-slash-commands`, `--no-session-persistence`, and a four-line
+`--system-prompt-file`. `init` reported no tools, no MCP servers and no
+slash commands.
+
+**The cursors.** Forty, cut by a seeded script at the end of a line inside
+a top-level form of four lines or more: twenty in `edit/scm/*.scm` (one a
+file) and twenty in `ray/examples/**/*.scm`. Sent: up to 6,000 characters
+before the cursor, 1,200 after, and — "with signatures" — the signatures
+of the heads already written in the form (from `define`s in `edit/scm`,
+and from `ray/api/ray/api.jsonl` and ray's prelude). About 2,300–2,900
+tokens a request. Each answer is one run; a count out of 40 is good to a
+few either way.
+
+### The model: none of the three choices is the plan's "haiku"
+
+| model | thinking | what it does to the wait |
+|---|---|---|
+| `haiku` (Haiku 5.5) | on for every real request, 500–2,300 tokens; **nothing turns it off** | first token 3–16 s |
+| `sonnet` (Sonnet 5.5) | on for 23–31 requests of 40; nothing turns it off | 1.0–1.4 s when it does not think, 4–15 s when it does |
+| `claude-haiku-4-5`, as it comes | on, and unbounded: one answer thought for 41,933 tokens and 282 s | unusable |
+| `claude-haiku-4-5 --thinking disabled` | off | first token 0.5 s |
+| `claude-sonnet-4-6 --thinking disabled` | off | first token 0.65 s |
+
+Tried against Haiku 5.5 and ignored by it: `MAX_THINKING_TOKENS=0`,
+`--effort low`, `--settings '{"alwaysThinkingEnabled":false}'`,
+`CLAUDE_CODE_DISABLE_THINKING=1`, `CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING=1`,
+`--thinking disabled`, `--max-thinking-tokens 0`. `--thinking` is a hidden
+flag (`enabled`, `adaptive`, `disabled`); the two 4.x models obey it and
+the two 5.5 models do not. `claude-sonnet-4-5` is not offered on this
+login. The thinking arrives as no `thinking_delta`: it shows only as
+`output_tokens_details.thinking_tokens` in the result and as the wait.
+
+### What the answers were worth
+
+A fresh process for each request, three at a time. "Reads" is the form
+before the cursor plus the answer, brackets balanced, after the trimming
+G4 would do (fence lines dropped, the answer cut at the closer that ends
+the form). "Names real" is no head that appears nowhere in scm's or ray's
+Scheme or Rust, and no keyword given to a ray verb that neither its record
+nor any file in ray gives it; the file's own continuations score 40 of 40
+on both, so the checks do not flag what is right. "First line" is the
+answer's first line being the file's, blanks apart. Times are from the
+start of the PROCESS, median (worst).
+
+| model | signatures | line cap | reads as sent | reads, trimmed | left open | fenced | names real | first line | first token, s | answer done, s |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Haiku 4.5, no thinking | yes | – | 21 | 30 | 10 | 18 | 27 | 1 | 0.82 (1.08) | 1.90 (4.20) |
+| Haiku 4.5, no thinking | no | – | 22 | 29 | 11 | 18 | 25 | 1 | 0.84 (1.12) | 2.14 (5.40) |
+| Haiku 4.5, no thinking | yes | 5 | 21 | 30 | 10 | 14 | 27 | 3 | 0.82 (1.09) | 1.59 (3.34) |
+| Sonnet 4.6, no thinking | yes | – | 32 | 35 | 5 | 1 | 30 | 7 | 0.96 (1.80) | 2.33 (8.49) |
+| **Sonnet 4.6, no thinking** | **yes** | **5** | **34** | **36** | **4** | **0** | **35** | **5** | **0.96 (1.77)** | **1.79 (8.66)** |
+| Sonnet 5.5 | yes | – | 34 | 38 | 2 | 0 | 38 | 8 | 2.72 (10.31) | 2.92 (14.86) |
+| Sonnet 5.5 | no | – | 36 | 39 | 1 | 1 | 38 | 8 | 3.70 (9.21) | 4.00 (12.29) |
+| Sonnet 5.5 | yes | 5 | 34 | 37 | 3 | 2 | 39 | 10 | 2.17 (10.08) | 2.27 (10.43) |
+| Haiku 5.5 | yes | – | 34 | 36 | 4 | 4 | 40 | 4 | 4.98 (15.71) | 5.10 (16.11) |
+
+All of 40. edit's shell and ray's scenes differ little: for the bold row,
+17 and 19 read, 18 and 17 with real names.
+
+- **Haiku 4.5 is not good enough.** A third of its answers call something
+  that does not exist (`%editor-move-to`, `%hide-menu`, `add-tube :smooth`,
+  `render :hfov`), nearly half are fenced whatever the prompt says, and it
+  writes eight lines where the file has three.
+- **Sonnet 4.6 without thinking is the one to build on**: 36 read, 35 call
+  only what exists, none fenced, and it is the only arm that is both under
+  a second to the first token and right most of the time. Held to five
+  lines it invents less (35 against 30) and ends sooner.
+- **Sonnet 5.5 and Haiku 5.5 are better still, and too slow**: two to five
+  seconds at the median and ten to sixteen at worst, because they think.
+- **The signatures as this plan sends them change nothing that was
+  measured**: 27 against 25 names real for Haiku 4.5, 38 against 38 for
+  Sonnet 5.5. They are the signatures of what is ALREADY written in the
+  form, and the names a model invents are the ones not written yet. What
+  would help is the names in reach — `:complete` on the prefix being
+  typed, or the verbs of the category the form's heads are in — and G4
+  should measure that before it sends anything.
+- **Nobody matches the file's next line often** (10 of 40 at best). The
+  cursors are in finished code, where the next line is one of many right
+  ones; this number is a floor, and Kevin's use in G4 is the real one.
+
+### The wait, and how the process is kept
+
+Haiku 4.5 and Sonnet 5.5, five runs each, a throwaway turn first; Sonnet
+5.5 answered these without thinking (answers of one to five lines):
+
+| | sent | first token, s | answer done, s |
+|---|---|---|---|
+| Haiku 4.5, warm | 3k tokens | 0.49–0.52 | 0.86–1.70 |
+| Haiku 4.5, warm | 10k tokens | 0.49–0.66 | 0.70–1.85 |
+| Sonnet 5.5, warm, not thinking | 3.6k tokens | 0.80–1.16 | 1.17–1.52 |
+| Sonnet 5.5, warm, not thinking | 13k tokens | 0.84–1.20 | 1.21–1.69 |
+| Sonnet 4.6, spare process (below) | 3k tokens | 0.63–1.68 | 1.52–2.69 |
+
+- **What is sent hardly matters**: 3k or 10k tokens, the first token moves
+  by under 0.1 s. What is ASKED FOR does: the answer's length is the
+  second half of the wait.
+- **A spare process costs nothing at the first request.** Its first turn,
+  sent at once: 0.87 s to the first token (0.23 s of it before the model
+  is asked). Left idle 3 s or 10 s first: 0.52 s and 0.55 s, the warm
+  figure. So the start-up IS paid before the first line on stdin.
+- **One process does not drift in time and does not last.** Sixty requests
+  down one Haiku 4.5: the first token stayed at 0.52–0.57 s throughout,
+  but each request carried every earlier one — 10k tokens by the tenth,
+  113k by the sixtieth, a full context at about a hundred — and the
+  answers were worse than a fresh process's (23 of 60 read, against 30 of
+  40). **So: a spare process, one request each, the next one started as
+  the last is used.**
+- **An interrupt frees the process in 8 ms** (six runs: `control_response`
+  3 ms after the request, the `result` 6–9 ms). The next request's first
+  token came at 0.50–0.71 s in five of six, 1.24 s in one. With a spare
+  per request the interrupted process is simply dropped.
+
+### The allowance
+
+About 600 requests in two hours, some of them thinking for thousands of
+tokens: the CLI's weekly figure read **6% before and 6% after**, and it
+reported no five-hour window at all on this login. At API list prices the
+lot comes to about $5 (not billed), of which the sixty requests down one
+process were $0.69 — the price of its history. A day of use is a few
+hundred requests of about 3k tokens; that is below what this could
+measure. NOT measured: a day when the agent pane and another Claude
+session are busy too.
+
+### What G0 decides
+
+- **A go**, as a "pause and see" feature: the ghost begins about 0.65 s
+  after the pause ends and is whole in about 2 s. It is not one that keeps
+  up with typing, and nothing on the subscription is.
+- **D2: `claude-sonnet-4-6` with `--thinking disabled`, answers held to
+  five lines.** The risk is new: it is a model the `sonnet` alias has
+  already left, obeying a hidden flag. `*suggest-model*` and its flags
+  must be the user's to change, G3's start must say plainly when the
+  model is refused ("It may not exist or you may not have access to it"),
+  and G3 should time each answer so a model that starts thinking shows as
+  a number and not as a feeling.
+- **G3 keeps a spare process and uses each once.**
+- **G4 measures a different thing to send** (the names in reach) before
+  building the signatures of the enclosing form.
+- **The trimming is small for this model**: no fences in 40, four answers
+  left open, two with a closer too many.
+
+The scripts and every answer are outside the repo, in the session's
+scratch directory; they are a harness (`claude` over stream-json with
+times at each event), the cursor cutter, and the judge.
+
 ## Decisions for Kevin
 
-Each has a recommendation; none is taken.
+D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree
+with the recommendations on D1-D5"). D2 was taken as recommended too, and
+G0 then showed that `haiku` cannot be it: see D2.
 
 - **D1 — which source first.** `claude` on the subscription (no credential,
   no install, about a second), the Claude API with a key (the editor would
@@ -199,7 +358,11 @@ Each has a recommendation; none is taken.
   decides whether it is worth going past G2 with it.*
 - **D2 — which model.** The suggester's own setting, not the pane's
   `/model` (which defaults to `opus`). *Recommended: `haiku`, changed only
-  by measurement.*
+  by measurement.* **Changed by measurement, 2026-12-02:
+  `claude-sonnet-4-6 --thinking disabled`.** Kevin asked "is haiku
+  sufficient enough to generate assist on scheme code?" — Haiku 5.5 is
+  good and takes 3–16 s; Haiku 4.5 without thinking is fast and invents a
+  name in a third of its answers.
 - **D3 — on or off at start.** That it can be turned on and off is
   DECIDED (Kevin, 2026-12-02: "toggle-able"; "The toggle" above). What is
   left is where it starts. It sends the text round the cursor to Anthropic
@@ -230,7 +393,10 @@ Each has a recommendation; none is taken.
 
 - **The wait.** If G0 shows a second or more whatever the profile, this is
   a "pause and see" feature under D1's first choice, and G7 is the only
-  way to the other kind.
+  way to the other kind. *G0: it is — about 2 s to a whole answer.*
+- **The model is an old one behind a hidden flag** (G0). When the login
+  stops offering Sonnet 4.6, or the CLI stops honouring `--thinking
+  disabled`, the choice is a 5.5 model at several seconds or G7.
 - **The allowance.** A request per pause, all day, comes out of the same
   subscription limits the pane uses. G0 puts a number on it before
   anything is built on it.
