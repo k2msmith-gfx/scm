@@ -822,6 +822,52 @@ name.
 settings, and follows a rebinding and a changed setting); `cargo clippy
 --all-targets` clean. **Looked at:** a film-mode still of the page.
 
+### G7, and a model taught ray: talked through, and put off (2026-12-02)
+
+Kevin asked what G7 would be ("how would we build a local model? … for
+ray?") and proposed more: go on using Claude to build scenes, and train a
+local model alongside on those and on ray's examples, its weights adjusted
+as the work goes on. Then: "I'm going to put this idea off because it
+takes me further away from my graphics interests". Nothing is built. What
+was concluded, for whoever picks it up:
+
+- **G7 does not build a model.** It runs an open fill-in-the-middle code
+  model on the machine (Ollama, llama.cpp's server, MLX) and adds a second
+  source, `suggest-local`, beside `suggest-claude`. About two days with a
+  G0-style measurement. The gain is the wait — a few hundred ms is
+  plausible on Apple silicon, and unmeasured — and privacy; the loss is
+  quality on ray's Scheme, which no model has seen.
+- **Scheme is in the training data, thinly**: standard Scheme and Racket,
+  far less than the mainstream languages; ray's verbs, scm's extensions
+  and the editor's shell not at all. Brackets are where any model is
+  weakest, which is why the editor counts them.
+- **Teaching a model ray is fine-tuning** — a LoRA on an open coder model,
+  hours on a Mac — and the corpus (a few hundred files) is thin today and
+  grows with use.
+- **Retrain in batches, not continuously.** Weights nudged after every
+  operation drift and forget, and no one can say which nudge did it.
+  Collect as the work goes; every week or so retrain the adapter from the
+  BASE model on the whole corpus; test it against the last on cursors it
+  never trained on (G0's method); switch only if it is better.
+- **Train on what was kept, not on what the model said**: the scenes as
+  committed, the git history of how each grew, and suggestions taken after
+  shaping. A raw answer is wrong in small ways (the backticks, the
+  closers).
+- **Fine-tuning does not replace the names in reach.** A tuned model
+  knows the verbs as of its last run; signatures sent with the request are
+  current. The two go together.
+- **Read Anthropic's terms first.** They restrict using Claude's output to
+  train other models; how that falls on a personal model that completes
+  one's own scene language was not checked. Committed files are the
+  cleaner footing, and scenes Claude helped write sit between.
+- **Not there yet:** the log keeps no text of a suggestion (on purpose),
+  so taken suggestions are not collected; no held-out test set; no
+  training pipeline; and G7 itself.
+
+The order that was sketched: Kevin's use of what there is; G7 with a
+model as it comes, measured; the names in reach; the terms; one fine-tune
+by hand, measured, before any loop is automated.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree
