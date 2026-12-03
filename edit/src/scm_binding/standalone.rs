@@ -535,6 +535,7 @@ mod tests {
         let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
         s.call(&format!(
             r#"(set! *suggest-file* "{dir}/suggest.scm")
+               (set! *suggest-log-file* #f)
                (set! *suggest-read* #f)
                (set! *suggest-states* (make-hash-table equal?))
                (define asked '()) (define cancels 0) (define stops 0)
@@ -699,34 +700,27 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// What a model wraps its answer in is taken off before it shows, and
-    /// so are closing brackets the buffer already has (Kevin's first
-    /// suggestion came between backticks, and did not run).
+    /// An answer is shaped before it shows (`suggest::shape`, whose tests
+    /// have the rules): here, that the shell asks for it — on the answer
+    /// Kevin's first suggestion came as, between backticks and closing
+    /// brackets the buffer had — and that scm's reader has the last word.
     #[test]
-    fn an_answer_is_shown_without_its_wrapping_or_the_closers_already_there() {
+    fn an_answer_is_shaped_and_read_before_it_shows() {
         let mut s = Session::boot(None, &[]).expect("boots");
+        s.call("(set! *suggest-log-file* #f)");
         let trim = |s: &mut Session, text: &str, before: &str, after: &str| {
             s.eval_to_string(&format!("(suggest-trim {} {} {})", lit(text), lit(before), lit(after))).unwrap()
         };
         let fib = "(define (fib n)\n  (let";
-        // The answer as it came, three times in four: between backticks,
-        // and closing both brackets the buffer already closes.
         assert_eq!(
-            trim(&mut s, "` loop ((i 0) (a 0))\n    (if (= i n) a (loop (+ i 1) b))))`", fib, "))\n"),
+            trim(&mut s, "` loop ((i 0) (a 0))\n      (if (= i n) a (loop (+ i 1) b))))`", fib, "))\n"),
             lit(" loop ((i 0) (a 0))\n    (if (= i n) a (loop (+ i 1) b))")
         );
-        // With no closers after the cursor it may close the form, and no more.
-        assert_eq!(trim(&mut s, " loop ((i 0))\n    i)))))", fib, "\n"), lit(" loop ((i 0))\n    i))"));
-        assert_eq!(trim(&mut s, "(* x x))", "(define (sq x)\n  ", ""), lit("(* x x))"), "an answer that is right is left alone");
-        // A fence, with or without its language.
-        assert_eq!(trim(&mut s, "```scheme\n(* x x))\n```", "(define (sq x)\n  ", ""), lit("(* x x))"));
-        // A quasiquote that is code keeps its backtick; brackets in a
-        // string, a comment or a character are not brackets.
-        assert_eq!(trim(&mut s, "`(a ,b))", "(define x\n  ", ""), lit("`(a ,b))"));
-        assert_eq!(trim(&mut s, "\")))\" #\\) ; )))\n  y)", "(define x\n  ", ""), lit("\")))\" #\\) ; )))\n  y)"));
-        // Nothing left is nothing shown.
-        assert_eq!(trim(&mut s, "``", "(f", ")"), "\"\"");
-        assert_eq!(trim(&mut s, ")", "(f x", ")"), "\"\"");
+        // Brackets that balance and text the reader refuses: not shown.
+        assert_eq!(trim(&mut s, "(g #<nope> x))", "(define (f x)\n  ", ""), "\"\"");
+        assert_eq!(trim(&mut s, "(g x))", "(define (f x)\n  ", ""), lit("(g x))"));
+        // A form the buffer leaves open is not the answer's fault.
+        assert_eq!(trim(&mut s, "\n  (g x)", "(define (f x)", ""), lit("\n  (g x)"));
     }
 
     /// The `claude` source, against a stand-in (docs/suggest-plan.md, G3):
@@ -752,6 +746,7 @@ mod tests {
                (set! *suggest-read* #f)
                (set! *suggest-states* (make-hash-table equal?))
                (set! *suggest-bin* "{}")
+               (set! *suggest-log-file* "{dir}/log.txt")
                (set! *suggest-delay* 150)
                (suggest-mode #t)"#,
             bin.display()
@@ -795,6 +790,13 @@ mod tests {
             .unwrap_or_default();
         assert!(argv.contains("--model\nclaude-sonnet-4-6\n") && argv.ends_with("--thinking\ndisabled\n"), "{argv}");
         assert!(s.eval_to_string("(caar *suggest-times*)").unwrap().parse::<u32>().is_ok(), "each answer is timed");
+        // …and what happened is a line each in the log: the answer, that it
+        // showed, and — after TAB — that it was taken.
+        s.key("tab");
+        assert!(crate::editorpane::text(app::EDITOR).contains("(h xfrom claude"), "{}", crate::editorpane::text(app::EDITOR));
+        let log = std::fs::read_to_string(format!("{dir}/log.txt")).unwrap();
+        let said: Vec<&str> = log.lines().map(|l| l.split_once(' ').unwrap().1).collect();
+        assert!(matches!(&said[..], [answer, "shown 1 lines", "taken"] if answer.starts_with("answer ") && answer.ends_with("ms 7 thinking")), "{said:?}");
 
         // Asked, and the cursor gone before the answer: it is not shown.
         s.text(" ");

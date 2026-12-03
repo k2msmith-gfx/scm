@@ -2,9 +2,9 @@
 
 **Status: G0 MEASURED (2026-12-02), a go; G1 BUILT the same day ("G1 as
 built"); G2 and G3 BUILT too — the mode, its switch and its keys, and the `claude`
-that answers ("G3 as built"). **It works end to end in the standalone, with
-the model's answer shown AS IT COMES**: the trimming, the bracket check and
-the editor's indentation are G4, not started.**
+that answers ("G3 as built"). G4's shaping of an answer is built too ("G4, the shaping, as built").
+**What is left of G4 is measurement and use**: what to send in place of
+the signatures, and Kevin's two days with the log running.**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -605,6 +605,70 @@ result.
 
 **Run:** `cargo test` 776 passed (one new: the trim, on the answer as it
 came); `cargo clippy --all-targets` clean.
+
+## G4, the shaping, as built (2026-12-02)
+
+`suggest::shape` in `edit/src/suggest.rs`, reached through
+`(%suggest-shape language text before after)`, which `suggest-trim` in
+`28-suggest.scm` now is — the Scheme scanner written that evening for the
+backticks is gone, its three rules among these. `(%suggest-log path
+line)`. A section in [agent.md](agent.md). About 170 lines of Rust; four
+tests of the rules in `suggest.rs` and one through the shell, on answers
+as the real `claude` gave them.
+
+What is done to an answer before it shows, in order:
+
+1. **Its wrapping goes**: a fence's lines, and a backtick at each end.
+2. **It ends at the first closing bracket that is not its to write** —
+   past the form's open brackets less the closers that follow the cursor —
+   and at the closer that ends the top-level form, if it wrote that: a
+   second form after it is cut.
+3. **What it opened and did not close, it does not start.** An answer cut
+   short (a bracket left open, a string never ended) is cut back to before
+   its outermost unclosed bracket, so what shows is whole forms. **Nothing
+   is closed for it**: completing one with closers the model did not write
+   would show code nobody wrote. All of it inside one unclosed bracket
+   shows nothing.
+4. **A blank goes before it** after a closing bracket or a string, and
+   before an opening bracket or a keyword that follows a symbol
+   (`add-cuboid:size` reads as one symbol). A symbol after a symbol is
+   left: it may be the rest of the word, and only the model knows — the
+   prompt now asks it to begin with a blank after a finished word.
+5. **Its lines are indented by `Language::indent`**, each after the first,
+   on the text as it would be with the answer in it; a line that starts
+   inside a string keeps its own blanks.
+6. **In scm's Scheme, the reader reads the form with the answer in it**
+   (`read_check`, the reader a send meets), and one it refuses is not
+   shown. Left open is not refused: a form being typed is open.
+
+Other languages get the first only.
+
+**Against the real `claude`** (film mode, as G3): the `fib` request three
+times — each answer shown unwrapped, without the two closers the buffer
+had, and indented from the `(let` it follows; TAB left a form that reads.
+The `sun.scm` requests: the blank before `:material` is there; the
+three-line answer that stopped inside `(number->string x` showed its one
+whole line.
+
+**What the log holds**, for the two days' use that are this stage's gate:
+`~/.config/edit/suggest-log.txt`, a line for each answer (`answer 1158 ms
+0 thinking`), each one shown (`shown 3 lines`, or `nothing-fit`) and each
+one taken, with the time. `(suggest-status)` says the same for the
+session. The pause-to-ghost time is the answer's time plus
+`*suggest-delay*`.
+
+**Not done of G4:**
+
+- **What to send besides the text.** G0 found the signatures of the
+  enclosing form change nothing; the names in reach are the thing to try,
+  and it is a measurement before it is code. Nothing is sent but the text
+  round the cursor.
+- **Kevin's use**: a day in `edit/scm/*.scm` and a day in a ray scene.
+- A symbol after a symbol still has no blank unless the model writes one.
+
+**Run:** `cargo test` 780 passed, 0 failed (edit 210); `cargo clippy
+--all-targets` clean. **Not run:** the other gates (nothing outside
+`edit/` changed).
 
 ## Decisions for Kevin
 

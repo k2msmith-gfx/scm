@@ -256,6 +256,71 @@ In `~/.config/edit/init.scm`:
 | `*agent-selection-limit*` | how much of a selection rides with a request (4000 characters) |
 | `*agent-session-file*`, `*agent-grants-file*` | where the two files above are |
 
+## Suggestions as you type
+
+Apart from the pane, and off until you turn it on: while you type in a
+Scheme buffer the editor can ask Claude what comes next and show the
+answer dimmed at the cursor — a suggestion, which is not in the buffer
+until you take it. It is the same login and a different `claude`: it knows
+nothing the pane was told, has no tools, and cannot touch a file. How it
+was measured and built is [suggest-plan.md](suggest-plan.md).
+
+**Turning it on and off.** `M-i`, `M-x suggest-mode`, "Suggestions on /
+off" on the editor's menu, or the mark at the right end of the strip (a
+cursor and three dots; lit when on). It is kept per project and starts
+off. While it is on, each pause in your typing sends the text round the
+cursor to Anthropic — about 6,000 characters before it and 1,200 after —
+and that comes out of your subscription's allowance. Off, nothing is sent
+and no process is kept.
+
+**Using it.**
+
+| | |
+|---|---|
+| a suggestion appears | about a third of a second after you stop typing, plus the answer: one to three seconds |
+| TAB | takes all of it, as one undo step (with none showing, TAB completes and indents as ever) |
+| typing what it says | keeps the rest of it |
+| typing anything else | drops it and asks again |
+| C-g, Escape | drops it (Escape then does what Escape does) |
+| moving, clicking | drops it |
+
+It is asked for only at the end of a line, or with nothing but closing
+brackets after the cursor, in a buffer that has a file, while typed
+characters insert (vi's insert mode, or vi off) and no completion popup is
+up. It is a guess: TAB's completion popup is still the exact answer for a
+name.
+
+**What you see is what TAB inserts.** Before an answer shows, backticks
+and fences a model wraps code in are taken off; closing brackets the
+buffer already has are cut; an answer that stops in the middle of a form
+is cut back to whole forms, and nothing is closed for it; its lines are
+indented as the editor indents; and scm's reader reads the result where
+it would go. One that cannot be made to fit is not shown at all.
+
+**Settings**, in `~/.config/edit/init.scm`:
+
+| variable | is |
+|---|---|
+| `*suggest-model*`, `*suggest-model-args*` | the model and its flags: `"claude-sonnet-4-6"` and `("--thinking" "disabled")` |
+| `*suggest-delay*` | the pause before a request is sent, in ms (300) |
+| `*suggest-lines*` | the most lines an answer is asked for (5) |
+| `*suggest-send-before*`, `*suggest-send-after*` | how much text is sent either side of the cursor |
+| `*suggest-languages*` | where it applies (`("scheme")`) |
+| `*suggest-system*` | the prompt |
+| `*suggest-bin*` | a `claude` by path |
+| `*suggest-file*`, `*suggest-log-file*` | where the two files below are |
+
+**The model is not the newest, on purpose.** The current Sonnet and Haiku
+think before they answer and nothing turns that off through the CLI: two
+to five seconds, sixteen at worst. Sonnet 4.6 with thinking off answers
+in one to three. If your login stops offering it the mode turns itself
+off and says why; `M-x suggest-status` says what the answers have been
+taking, and how many thought first.
+
+**Files it keeps.** `~/.config/edit/suggest.scm`, the projects it is on
+in; and `~/.config/edit/suggest-log.txt`, a line for each answer, each
+one shown and each one taken, with the time — no text of yours is in it.
+
 ## Extending it
 
 All of this is Scheme in `edit/scm/25-agent.scm`, loaded like the rest of

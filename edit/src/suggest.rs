@@ -312,6 +312,213 @@ pub fn processes() -> usize {
     s.spare.is_some() as usize + s.answering.is_some() as usize
 }
 
+// ── Shaping an answer (G4) ──────────────────────────────────────────────────
+// A model's answer is text for a chat, and what goes into the buffer has to
+// be code that fits where the cursor is. [`shape`] is everything done to
+// one between the two: nothing is added that the model did not write but
+// one blank, and what cannot be made to fit is not shown.
+
+/// What of TEXT is bracket structure: each bracket outside strings,
+/// comments and characters, with its offset — and where a string or a
+/// block comment starts that never ends.
+struct Brackets {
+    found: Vec<(usize, char)>,
+    unended: Option<usize>,
+}
+
+fn brackets(text: &str) -> Brackets {
+    let b = text.as_bytes();
+    let (mut found, mut unended, mut i) = (Vec::new(), None, 0);
+    while i < b.len() {
+        match b[i] {
+            b'(' | b'[' | b'{' | b')' | b']' | b'}' => found.push((i, b[i] as char)),
+            b';' => {
+                while i < b.len() && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < b.len() && b[i] != b'"' {
+                    i += if b[i] == b'\\' { 2 } else { 1 };
+                }
+                if i >= b.len() {
+                    unended = Some(start);
+                }
+            }
+            b'#' if b.get(i + 1) == Some(&b'|') => match text[i + 2..].find("|#") {
+                Some(end) => i += end + 3,
+                None => {
+                    unended = Some(i);
+                    i = b.len();
+                }
+            },
+            // `#\(` is a character, and so is `#\space`: the one after the
+            // backslash is never a bracket.
+            b'#' if b.get(i + 1) == Some(&b'\\') => i += 2,
+            _ => {}
+        }
+        i += 1;
+    }
+    Brackets { found, unended }
+}
+
+/// How many brackets TEXT leaves open.
+fn left_open(text: &str) -> usize {
+    let mut depth = 0usize;
+    for (_, c) in brackets(text).found {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            _ => depth = depth.saturating_sub(1),
+        }
+    }
+    depth
+}
+
+/// The top-level form the cursor is in, as far as the text either side of
+/// the cursor shows it: BEFORE from the last bracket in column 0, and AFTER
+/// up to the next one.
+pub fn around<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
+    let top = |c: u8| matches!(c, b'(' | b'[');
+    let b = before.as_bytes();
+    let start = (0..b.len()).rev().find(|&i| top(b[i]) && (i == 0 || b[i - 1] == b'\n')).unwrap_or(0);
+    let a = after.as_bytes();
+    let end = (1..a.len()).find(|&i| top(a[i]) && a[i - 1] == b'\n').unwrap_or(a.len());
+    (&before[start..], &after[..end])
+}
+
+/// TEXT without what a chat model wraps code in: a fence's lines, and a
+/// backtick at each end — no code both starts and ends with one, and three
+/// answers in four to Kevin's first request came so (2026-12-02), which the
+/// reader takes for a quasiquote.
+fn unwrapped(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').filter(|l| !l.trim().starts_with("```")).collect();
+    let bare = lines.join("\n");
+    match bare.strip_prefix('`').and_then(|t| t.strip_suffix('`')) {
+        Some(inner) => inner.to_string(),
+        None => bare,
+    }
+}
+
+/// What to show of TEXT, a model's answer to be inserted between BEFORE
+/// and AFTER in a buffer of language LANG — or "" for nothing.
+///
+/// In any language, its wrapping goes ([`unwrapped`]). In a Lisp:
+///
+/// - **It closes no bracket the buffer already closes.** It may close what
+///   the form at the cursor leaves open, less the closers that follow the
+///   cursor; at the first closer past that, it ends — and at the one that
+///   closes the top-level form, if it wrote that.
+/// - **It leaves nothing of its own open.** An answer cut short — a
+///   bracket it opened and never closed, a string never ended — is cut
+///   back to before that, so what shows is whole forms. Nothing is closed
+///   FOR it: a closer the model did not write is code nobody wrote.
+/// - **A blank is put before it** where its first character would run on
+///   from a closing bracket or a string, or an opening one or a keyword
+///   from a symbol. (A symbol after a symbol is left: it may be the rest
+///   of the word.)
+/// - **Its lines are indented as the editor indents**, not as the model
+///   did ([`indented`]).
+pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &str, after: &str) -> String {
+    let mut text = unwrapped(text);
+    if !matches!(lang.name(), "scheme" | "guile" | "lisp") {
+        return if text.trim().is_empty() { String::new() } else { text };
+    }
+    let (form_before, _) = around(before, after);
+    let following = after.chars().take_while(|c| matches!(c, ')' | ']' | '}' | ' ' | '\t')).filter(|c| !c.is_whitespace()).count();
+    let may_close = left_open(form_before).saturating_sub(following);
+    // The first closer it has no business with ends it, and so does the
+    // closer that ends the form.
+    let (mut own, mut closed) = (0usize, 0usize);
+    for (at, c) in brackets(&text).found {
+        match c {
+            '(' | '[' | '{' => own += 1,
+            _ if own > 0 => own -= 1,
+            _ if closed < may_close => {
+                closed += 1;
+                // The top-level form is closed, by the answer itself: what
+                // it wrote after that is another form, which nobody asked for.
+                if closed == may_close && following == 0 {
+                    text.truncate(at + 1);
+                    break;
+                }
+            }
+            _ => {
+                text.truncate(at);
+                break;
+            }
+        }
+    }
+    // What it opened and did not close, it does not get to start.
+    let scanned = brackets(&text);
+    let mut opened: Vec<usize> = Vec::new();
+    for (at, c) in &scanned.found {
+        match c {
+            '(' | '[' | '{' => opened.push(*at),
+            _ => {
+                opened.pop();
+            }
+        }
+    }
+    if let Some(cut) = opened.first().copied().into_iter().chain(scanned.unended).min() {
+        text.truncate(cut);
+    }
+    let kept = text.trim_end_matches([' ', '\t', '\n']).len();
+    text.truncate(kept);
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    // A blank where two tokens would otherwise be one, or touch.
+    if let (Some(last), Some(first)) = (before.chars().next_back(), text.chars().next()) {
+        let after_closed = matches!(last, ')' | ']' | '}' | '"') && !first.is_whitespace() && !matches!(first, ')' | ']' | '}');
+        let opens_on_symbol = matches!(first, '(' | '[' | '{' | '"') && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | '\'' | '`' | ',' | '@' | '#');
+        // `add-cuboid:size` reads as one symbol; nobody means it.
+        let keyword_on_symbol = first == ':' && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | ':' | '\'' | '#');
+        if after_closed || opens_on_symbol || keyword_on_symbol {
+            text.insert(0, ' ');
+        }
+    }
+    indented(lang, before, &text, after)
+}
+
+/// TEXT with each line after its first indented as LANG's indenter would
+/// indent it in place — what Enter and `indent-defun` use — so the ghost is
+/// what the buffer would hold after one. A line that starts inside a
+/// string or a block comment keeps the blanks it came with: they are the
+/// text's, not the code's.
+fn indented(lang: &'static dyn crate::language::Language, before: &str, text: &str, after: &str) -> String {
+    let first = before.matches('\n').count();
+    let more = text.matches('\n').count();
+    if more == 0 {
+        return text.to_string();
+    }
+    let whole = format!("{before}{text}{after}");
+    let in_text = if lang.name() == "lisp" {
+        crate::sexp::Sexps::with_tokens(&whole, crate::language::lisp::tokens(&whole))
+    } else {
+        crate::sexp::Sexps::new(&whole)
+    }
+    .lines_in_text();
+    let mut lines: Vec<String> = whole.split('\n').map(str::to_string).collect();
+    for l in first + 1..=first + more {
+        if in_text.contains(&l) || lines[l].trim().is_empty() {
+            continue;
+        }
+        let target = {
+            let view: Vec<&str> = lines.iter().map(String::as_str).collect();
+            lang.indent(&view, l, 0)
+        };
+        let body = lines[l].trim_start_matches([' ', '\t']).to_string();
+        lines[l] = format!("{}{body}", " ".repeat(target));
+    }
+    // BEFORE is as it was — only lines after its last were touched — and
+    // AFTER is the tail of the last line and everything below it.
+    let whole = lines.join("\n");
+    whole[before.len()..whole.len() - after.len()].to_string()
+}
+
 /// A stand-in `claude` for the suggester's tests, here and in the binding:
 /// each request line is kept in `$D/stdin` and answered with ANSWER as the
 /// result — after two seconds if the request has "slow" in it, and as a
@@ -337,6 +544,7 @@ done"#
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::language::Language;
 
     fn lines(dir: &std::path::Path, file: &str) -> Vec<String> {
         std::fs::read_to_string(dir.join(file)).unwrap_or_default().lines().map(str::to_string).collect()
@@ -439,6 +647,93 @@ mod tests {
         let said = request("x".into(), missing).unwrap_err();
         assert!(said.contains("no `claude`"), "{said}");
         let _ = std::fs::remove_dir_all(bin.parent().unwrap());
+    }
+
+    fn shaped(before: &str, text: &str, after: &str) -> String {
+        shape(&crate::language::SCHEME, before, text, after)
+    }
+
+    /// The answer Kevin's first request got, three times in four: between
+    /// backticks, and closing the two brackets the buffer already closed.
+    #[test]
+    fn an_answer_loses_its_wrapping_and_the_closers_already_there() {
+        let fib = "(define (fib n)\n  (let";
+        assert_eq!(
+            shaped(fib, "` loop ((i 0) (a 0))\n    (if (= i n) a (loop (+ i 1) b))))`", "))\n"),
+            " loop ((i 0) (a 0))\n    (if (= i n) a (loop (+ i 1) b))"
+        );
+        // With no closers after the cursor it may close the form, and no more.
+        assert_eq!(shaped(fib, " loop ((i 0))\n    i)))))", "\n"), " loop ((i 0))\n    i))");
+        assert_eq!(shaped("(define (sq x)\n  ", "(* x x))", ""), "(* x x))", "one that is right is left alone");
+        assert_eq!(shaped("(define (sq x)\n  ", "```scheme\n(* x x))\n```", ""), "(* x x))", "a fence");
+        // The first closer past what it may close ends it, whatever follows.
+        assert_eq!(shaped("(f x", " y)\n(g z)", ""), " y)");
+        // A quasiquote that is code keeps its backtick; a bracket in a
+        // string, a comment or a character is not a bracket.
+        assert_eq!(shaped("(define x\n  ", "`(a ,b))", ""), "`(a ,b))");
+        assert_eq!(shaped("(define x\n  ", "\")))\" #\\) ; )))\n  y)", ""), "\")))\" #\\) ; )))\n  y)");
+        // Nothing left is nothing shown.
+        assert_eq!(shaped("(f", "``", ")"), "");
+        assert_eq!(shaped("(f x", ")", ")"), "");
+        // Another language: the wrapping goes, and nothing else is judged.
+        assert_eq!(shape(&crate::language::RUST, "fn f() {", "`\n    1 }`", ""), "\n    1 }");
+    }
+
+    /// An answer cut short shows only its whole forms, and nothing is
+    /// closed for it.
+    #[test]
+    fn an_answer_cut_short_is_cut_back_to_whole_forms() {
+        let before = "(define (bench x z)\n  (add-cuboid";
+        // As the real one came: two whole lines and a third that stops inside
+        // a call.
+        let text = " :size [1 2 3] :name (kw \"seat\"))\n  (add-cuboid :size [4 5 6])\n  (add-cuboid :name (kw (number->string x";
+        assert_eq!(shaped(before, text, ")"), " :size [1 2 3] :name (kw \"seat\"))\n  (add-cuboid :size [4 5 6])");
+        // A string never ended is cut the same way.
+        assert_eq!(shaped("(define (f)\n  ", "(g 1)\n  (h \"never ends", ")"), "(g 1)");
+        // All of it inside one bracket it never closes: nothing to show.
+        assert_eq!(shaped("(define (f)\n  ", "(let ((a 1))\n    (g a", ")"), "");
+        // Open only as the form at the cursor is open — the buffer has no
+        // closers and the answer writes none — is not cut short at all.
+        assert_eq!(shaped("(define (f x)", "\n  (g x)\n  (h x)", ""), "\n  (g x)\n  (h x)");
+    }
+
+    /// Where the answer would run on from what is before the cursor, a
+    /// blank goes between; inside a symbol, none does.
+    #[test]
+    fn a_blank_is_put_where_two_tokens_would_touch() {
+        assert_eq!(shaped("(add-cuboid :at [0 2.7 -1.4]", ":material timber)", ""), " :material timber)", "after a closing bracket");
+        assert_eq!(shaped("(echo \"a\"", "\"b\")", ""), " \"b\")", "after a string");
+        assert_eq!(shaped("(list", "(f 1))", ""), " (f 1))", "an opening bracket on a symbol");
+        assert_eq!(shaped("(add-cuboid", ":size [1 2 3])", ""), " :size [1 2 3])", "a keyword on a symbol");
+        assert_eq!(shaped("(add-cuboid ", ":size [1 2 3])", ""), ":size [1 2 3])");
+        assert_eq!(shaped("(str", "ing-append a b)", ""), "ing-append a b)", "the rest of a symbol");
+        assert_eq!(shaped("(f '", "(a b))", ""), "(a b))", "a quote takes its datum");
+        assert_eq!(shaped("(f #", "(1 2))", ""), "(1 2))");
+        assert_eq!(shaped("(f x)", ")", ""), "", "a closer wants no blank — and here is one too many");
+        assert_eq!(shaped("(f (g)", ")", ""), ")");
+    }
+
+    /// The ghost's lines are indented as the editor would indent them,
+    /// whatever blanks the model gave them — but not inside a string.
+    #[test]
+    fn its_lines_are_indented_as_the_editor_indents() {
+        // As the real one came: four blanks where the form wants two, and
+        // the body further out again.
+        let before = "(define (fib n)\n  (let";
+        let text = " loop ((i 0) (a 0) (b 1))\n      (if (= i n)\n          a\n          (loop (+ i 1) b (+ a b)))";
+        let shown = shaped(before, text, "))\n");
+        assert_eq!(shown, " loop ((i 0) (a 0) (b 1))\n    (if (= i n)\n      a\n      (loop (+ i 1) b (+ a b)))");
+        // It is what the buffer holds once taken, and an indenter run over
+        // that changes nothing.
+        let taken = format!("{before}{shown}))\n");
+        let lines: Vec<&str> = taken.split('\n').collect();
+        for (l, line) in lines.iter().enumerate().skip(2).take(3) {
+            assert_eq!(crate::language::SCHEME.indent(&lines, l, 0), line.len() - line.trim_start().len(), "line {l}: {line:?}");
+        }
+        // No blanks at all from the model, and too many.
+        assert_eq!(shaped("(define (f x)", "\n(g x)\n            (h x))", ""), "\n  (g x)\n  (h x))");
+        // A string's own lines are the text's.
+        assert_eq!(shaped("(define (f x)", "\n\"One.\n      Two.\"\nx)", ""), "\n  \"One.\n      Two.\"\n  x)");
     }
 
     /// The agent's turn and a suggestion do not touch each other: each has

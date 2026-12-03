@@ -639,6 +639,8 @@ the shell's own (edit/scm/)?"
 (set! *suggest-mark* %suggest-mark)
 ; Who answers: `claude`, on the subscription (28-suggest, src/suggest.rs).
 (set! *suggest-source* suggest-claude)
+; Each answer, what was shown and what was taken, a line each: a day's tally.
+(set! *suggest-log-file* "~/.config/edit/suggest-log.txt")
 
 (define *agent-session-file* "~/.config/edit/agent-sessions.scm")
 (define *agent-sessions-read* #f)

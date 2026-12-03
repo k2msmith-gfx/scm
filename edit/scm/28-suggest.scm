@@ -165,80 +165,34 @@
                                (cons :before (substring text 0 point))
                                (cons :after (substring text point (string-length text))))))))))
 
-; ── What a model wraps round its answer ────────────────────────────────────
+; ── What is shown of an answer ─────────────────────────────────────────────
 ; A chat model asked for bare code does not always give it bare (Kevin,
 ; 2026-12-02, of the first suggestion he took: "the code inserted was in
 ; single quotes … so it didn't run until I … removed the quotes" — the
 ; answer had come as `…`, which the reader takes for a quasiquote; three
-; answers in four to that request did). So before an answer is shown:
-;
-;   - a fence's lines go (``` and ```scheme);
-;   - a backtick at each end goes — no code both starts and ends with one;
-;   - closing brackets the buffer already has go: the answer may close what
-;     the form at the cursor leaves open, LESS the closers that follow the
-;     cursor on its line, and any more than that at its end are cut.
-;
-; The rest of G4's trimming — an answer left open, a blank owed before it,
-; the editor's own indentation — is not here yet.
-(define (suggest-depth text)
-  ; How many brackets TEXT opens and does not close (negative: closes more
-  ; than it opens), outside strings, `;` comments and #\x characters.
-  (let ((n (string-length text)))
-    (let loop ((i 0) (depth 0))
-      (if (>= i n)
-        depth
-        (case (string-ref text i)
-          ((#\( #\[ #\{) (loop (+ i 1) (+ depth 1)))
-          ((#\) #\] #\}) (loop (+ i 1) (- depth 1)))
-          ((#\;) (let skip ((j i)) (if (or (>= j n) (char=? (string-ref text j) #\newline)) (loop j depth) (skip (+ j 1)))))
-          ((#\") (let skip ((j (+ i 1)))
-                   (cond ((>= j n) (loop j depth))
-                         ((char=? (string-ref text j) #\\) (skip (+ j 2)))
-                         ((char=? (string-ref text j) #\") (loop (+ j 1) depth))
-                         (else (skip (+ j 1))))))
-          ((#\#) (if (and (< (+ i 1) n) (char=? (string-ref text (+ i 1)) #\\)) (loop (+ i 3) depth) (loop (+ i 1) depth)))
-          (else (loop (+ i 1) depth)))))))
-
-(define (suggest-top-form-start before)
-  ; Where the top-level form the cursor is in starts: the last bracket in
-  ; column 0 of BEFORE.
-  (let loop ((i (- (string-length before) 1)))
-    (cond ((< i 0) 0)
-          ((and (memv (string-ref before i) '(#\( #\[))
-                (or (zero? i) (char=? (string-ref before (- i 1)) #\newline)))
-           i)
-          (else (loop (- i 1))))))
-
+; answers in four to that request did). And bare, it is still a guess at
+; what fits. So an answer is SHAPED before it shows (src/suggest.rs,
+; `shape`, which has the rules and their tests): its wrapping goes; it
+; closes no bracket the buffer already closes and leaves none of its own
+; open — one cut short is cut back to whole forms; a blank goes before it
+; where it would run on from a closing bracket; its lines are indented as
+; the editor indents, so the ghost is what `indent-defun` would leave; and
+; in scm's Scheme it is read where it would go, and not shown if the form
+; then cannot be read.
 (define (suggest-trim text before after)
-  "TEXT, a model's answer to be inserted between BEFORE and AFTER, without
-  what it was wrapped in and without closing brackets the buffer already
-  has. \"\" when nothing is left."
-  (let* ((fenced (string-join (filter (lambda (line) (not (string-prefix? "```" (string-trim-both line))))
-                                      (string-split text "\n"))
-                              "\n"))
-         (n (string-length fenced))
-         (bare (if (and (> n 1) (char=? (string-ref fenced 0) #\`) (char=? (string-ref fenced (- n 1)) #\`))
-                 (substring fenced 1 (- n 1))
-                 fenced))
-         ; What the answer may close: the form's open brackets, less the
-         ; closers already after the cursor on its line.
-         (open (max 0 (suggest-depth (substring before (suggest-top-form-start before) (string-length before)))))
-         (following (let loop ((i 0) (k 0))
-                      (if (>= i (string-length after))
-                        k
-                        (case (string-ref after i)
-                          ((#\) #\] #\}) (loop (+ i 1) (+ k 1)))
-                          ((#\space #\tab) (loop (+ i 1) k))
-                          (else k)))))
-         (may-close (max 0 (- open following))))
-    (let cut ((s bare) (depth (suggest-depth bare)))
-      (let ((end (- (string-length s) 1)))
-        (cond ((< end 0) "")
-              ((>= depth (- may-close)) (if (string=? (string-trim-both s) "") "" s))
-              ((memv (string-ref s end) '(#\) #\] #\})) (cut (substring s 0 end) (+ depth 1)))
-              ((memv (string-ref s end) '(#\space #\tab #\newline)) (cut (substring s 0 end) depth))
-              ; Too many closers, and not at its end: not this trim's to mend.
-              (else s))))))
+  "TEXT, a model's answer to be inserted between BEFORE and AFTER in the
+  active buffer, as it is shown: see the note above. \"\" for nothing."
+  (%text (%suggest-shape (suggest-language) text before after)))
+
+; What was shown and what was taken — for (suggest-status), and, where a
+; host names a file, a line each for a day's tally.
+(define *suggest-log-file* #f)
+(define *suggest-shown* 0)
+(define *suggest-taken* 0)
+(define (suggest-log . parts)
+  (when *suggest-log-file*
+    (%suggest-log (expand-home *suggest-log-file*)
+                  (string-join (map (lambda (p) (if (string? p) p (number->string p))) parts) " "))))
 
 (define (suggest-answer key text)
   "A source's answer to the request it was handed KEY with: TEXT, what to
@@ -255,8 +209,13 @@
                  (equal? key (suggest-key point))
                  (suggest-here? now point)
                  (let ((shown (suggest-trim text (substring now 0 point) (substring now point (string-length now)))))
-                   (and (positive? (string-length shown))
-                        (begin (%editor-set-ghost (editor-pane-id) shown) #t)))))))))
+                   (if (positive? (string-length shown))
+                     (begin
+                       (set! *suggest-shown* (+ *suggest-shown* 1))
+                       (suggest-log "shown" (length (string-split shown "\n")) "lines")
+                       (%editor-set-ghost (editor-pane-id) shown)
+                       #t)
+                     (begin (suggest-log "nothing-fit") #f)))))))))
 
 ; ── The typing path (09-complete calls these round an insert or a
 ;    backspace) ─────────────────────────────────────────────────────────────
@@ -296,6 +255,8 @@
       (and ghost
            (begin
              (suggest-cancel)
+             (set! *suggest-taken* (+ *suggest-taken* 1))
+             (suggest-log "taken")
              (%editor-act eid "paste" ghost)
              #t)))))
 
@@ -305,8 +266,8 @@
 ; The suggester's own process (src/suggest.rs), beside the agent's and
 ; sharing nothing with it but the login. A host makes it the source:
 ; (set! *suggest-source* suggest-claude). What is sent and what is asked
-; for are as G0 measured them (docs/suggest-plan.md); the answer is shown
-; as it comes — trimming and the editor's own indentation are G4.
+; for are as G0 measured them (docs/suggest-plan.md); what is shown of the
+; answer is suggest-trim's.
 ;
 ; THE MODEL IS NOT THE NEWEST, ON PURPOSE. The 5.5 models think before they
 ; answer and nothing stops them: two to five seconds, sixteen at worst.
@@ -323,7 +284,7 @@
   (string-append
     "You complete code in an editor as the user types. The user sends part of a file with the cursor marked <CURSOR/>.\n"
     "Reply with ONLY the text to insert at the cursor: no explanation, no markdown fence, and nothing that is already before the cursor.\n"
-    "Your reply is put into the file exactly as it is: do not wrap it in backticks or quotes.\n"
+    "Your reply is put into the file exactly as it is: do not wrap it in backticks or quotes, and begin it with a space if the cursor is right after a finished word.\n"
     "Complete to the end of the top-level form the cursor is in, closing the brackets it leaves open and none that already follow the cursor, and stop there.\n"
     "Use only procedures and keyword arguments that the file shows to exist."))
 
@@ -377,6 +338,7 @@
       (match row
         (("text" id text ms thinking)
          (set! *suggest-times* (cons (cons ms thinking) *suggest-times*))
+         (suggest-log "answer" ms "ms" thinking "thinking")
          (match *suggest-sent*
            ((sent . key) (when (= sent id) (set! *suggest-sent* #f) (suggest-answer key text)))
            (_ #f)))
@@ -388,7 +350,9 @@
 (define (suggest-status)
   "Say how suggestions are doing: on or off here, the model, and what the
   answers so far took — the middle one, the slowest, and how many the
-  model thought before giving, which is what a slow one is made of."
+  model thought before giving, which is what a slow one is made of — and
+  how many were shown and how many of those you took. (An answer's time
+  is from its being sent; the pause before, *suggest-delay*, is on top.)"
   (let* ((times (list-sort < (map car *suggest-times*)))
          (n (length times))
          (seconds (lambda (ms) (string-append (number->string (/ (round (/ ms 100.0)) 10.0)) " s")))
@@ -398,4 +362,6 @@
             " · no answers yet"
             (string-append " · " (number->string n) " answers, " (seconds (list-ref times (quotient n 2)))
                            " in the middle, " (seconds (list-ref times (- n 1))) " at worst"
-                           (if (zero? thought) "" (string-append " · " (number->string thought) " thought first")))))))
+                           (if (zero? thought) "" (string-append " · " (number->string thought) " thought first"))
+                           " · " (number->string *suggest-shown*) " shown, "
+                           (number->string *suggest-taken*) " taken")))))
