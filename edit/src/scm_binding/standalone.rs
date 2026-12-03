@@ -688,6 +688,21 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         s.key("C-g");
         s.call(&format!("(open-path \"{file}\")"));
 
+        // Enter is typing too: the new line is asked for, and what was
+        // asked on the line above is told it is out of date.
+        end_of_first_line(&mut s);
+        let (so_far, cancelled) = (n(&mut s, "(length asked)").parse::<u32>().unwrap(), n(&mut s, "cancels").parse::<u32>().unwrap());
+        s.call("(set! wait #t)");
+        s.text(" ");
+        s.key("return");
+        s.call("(set! wait #f)");
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), so_far + 2, "the space, then the new line");
+        assert!(n(&mut s, "cancels").parse::<u32>().unwrap() > cancelled);
+        assert!(n(&mut s, "(cdr (assq :before (car asked)))").contains("x \\n  "), "asked on the new line, indented: {}", n(&mut s, "(cdr (assq :before (car asked)))"));
+        assert_eq!(n(&mut s, "(suggest-answer held \"late\")"), "#t", "and its answer shows there");
+        s.key("C-g");
+        s.call("(%editor-undo 1)");
+
         // Asked in *scratch*, which has no file — its project is where the
         // editor runs, and the mode is that project's — and in no other
         // buffer without one.

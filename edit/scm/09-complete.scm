@@ -354,8 +354,13 @@ once the pane exists."
               (editor-comp-accept)
               ; A vi ':' ex-command comes back as ":<text>"; a plain
               ; newline returns nil.
-              (let ((ex (%editor-act (editor-pane-id) "enter")))
-                (when ex (editor-ex-command ex))))))
+              ; A new line is typing too: what was asked on the line
+              ; above is out of date, and this one is asked for (28-suggest).
+              (let* ((before (*suggest-before*))
+                     (ex (%editor-act (editor-pane-id) "enter")))
+                (if ex
+                  (editor-ex-command ex)
+                  (*suggest-after* before #f))))))
         "editor-newline/comp-accept")
       (list
         "tab"

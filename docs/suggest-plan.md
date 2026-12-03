@@ -984,6 +984,25 @@ of it: that judging goes by the file's path.
 **Run:** `cargo test` 786 passed (the shell test asks in `*scratch*`);
 `cargo clippy --all-targets` clean. **Not tried:** a real window.
 
+### Enter asks (2026-12-03)
+
+Kevin: "it's not taking whole thing". TAB on a one-line and on a
+four-line suggestion, through the film mode's keys with vi off and in
+vi's insert mode, took all of each: what he saw was NOT repeated. What
+was found on the way is another fault. **Enter was no part of the typing
+path**: it neither asked on the new line nor told the source that the
+line above was out of date, so `(define (f x)` and Enter at once showed
+nothing — the answer came for the line above and was dropped unsaid.
+His log has it: answers with no `shown` or `nothing-fit` after them.
+Enter now goes round the same two hooks an insert does (09-complete).
+A suggestion that begins with the newline is not typed through by Enter:
+it goes, and the new line is asked for.
+
+**Run:** `cargo test` 786 passed (the shell test presses Enter); `cargo
+clippy --all-targets` clean. Against the real `claude`: `(define
+(sum-squares xs)`, Enter — the body showed on the new line and TAB took
+it whole.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree
