@@ -67,6 +67,28 @@ struct ImageBuf {
     rgba: Vec<u8>,
 }
 
+/// **A ghost: text shown after the cursor that is not in the buffer**
+/// (docs/suggest-plan.md, G1) — a suggestion, dimmed, until the shell
+/// inserts it. It is not saved, searched, undone or read back as text. It
+/// belongs to the cursor position it was set at: every `act`, every
+/// discrete change and every load drops it, and one whose cursor has gone
+/// some other way is dropped where it is next looked at, so none is ever
+/// shown behind a cursor that moved.
+///
+/// Its first line is drawn from the cursor, over whatever follows on the
+/// row. Each further line gets a row of its own, and so does what is left
+/// of a line too long for the pane: `draw` moves the rows below the
+/// cursor's down to open them, so nothing of the buffer is hidden. The buffer's layout does not know, which is why a mouse press
+/// below is moved back up by the same amount (`rows`).
+struct Ghost {
+    text: String,
+    at: Cursor,
+    /// The opened rows as the last draw laid them out, in window px: the
+    /// top of the first and the height of them all. None with one line, or
+    /// not drawn.
+    rows: Option<(f32, f32)>,
+}
+
 struct Doc {
     /// Stable buffer id — the handle Scheme uses to name/switch/kill.
     id: u32,
@@ -116,6 +138,8 @@ struct Doc {
     bar_grab: Option<f32>,
     /// Modified since the last set_text / mark_saved.
     dirty: bool,
+    /// A suggestion shown after the cursor (see [`Ghost`]).
+    ghost: Option<Ghost>,
     /// An insert-coalescing change is open (see the module doc).
     insert_run: bool,
     undo: Vec<Change>,
@@ -291,6 +315,7 @@ impl Doc {
             bar: None,
             bar_grab: None,
             dirty: false,
+            ghost: None,
             insert_run: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -344,6 +369,7 @@ impl Doc {
 
     /// Run `f` inside a discrete change; bank it if it edited anything.
     fn discrete<R>(&mut self, f: impl FnOnce(&mut Editor<'static>) -> R) -> R {
+        self.ghost = None;
         self.close_insert_run();
         self.editor.start_change();
         let r = f(&mut self.editor);
@@ -563,6 +589,7 @@ pub fn set_text(id: u32, text: &str) {
         pane.video = None;
         pane.md = None; // ...and out of markdown view-only mode
         pane.dirty = false;
+        pane.ghost = None;
         pane.insert_run = false;
         pane.undo.clear();
         pane.redo.clear();
@@ -574,6 +601,27 @@ pub fn set_text(id: u32, text: &str) {
         pane.line_sigs.clear();
     });
     crate::host::mark_dirty_ui();
+}
+
+/// Show TEXT after the cursor of the active buffer as a ghost — dimmed, and
+/// not in the buffer ([`Ghost`]). Empty text takes the ghost away. A picture,
+/// a movie or a reading view shows none.
+pub fn set_ghost(id: u32, text: &str) {
+    with_pane(id, |_, pane, _| {
+        let shows = !text.is_empty() && pane.image.is_none() && pane.video.is_none() && pane.md.is_none();
+        pane.ghost = shows.then(|| Ghost { text: text.to_string(), at: pane.editor.cursor(), rows: None });
+    });
+    crate::host::mark_dirty_ui();
+}
+
+/// The ghost at the cursor of the active buffer, if one is showing there.
+pub fn ghost(id: u32) -> Option<String> {
+    with_pane(id, |_, pane, _| {
+        if pane.ghost.as_ref().is_some_and(|g| g.at != pane.editor.cursor()) {
+            pane.ghost = None;
+        }
+        pane.ghost.as_ref().map(|g| g.text.clone())
+    })
 }
 
 /// The buffer's content — what save writes and tests assert on. Lines join
@@ -1887,6 +1935,7 @@ fn open_markdown_in(id: u32, src: &str, dir: Option<std::path::PathBuf>) {
         pane.md = Some(Markdown { src, reading: false, applied_px: px, dir, images: Vec::new() });
         md_render(pane, fs, family, px, true);
         pane.dirty = false;
+        pane.ghost = None;
         pane.insert_run = false;
         pane.undo.clear();
         pane.redo.clear();
@@ -2403,6 +2452,15 @@ pub fn act(id: u32, kind: &str, arg: Option<&str>, x: f64, y: f64) -> Option<Str
     if scrollbar_act(id, kind, x as f32, y as f32) {
         return None;
     }
+    // Any action ends a ghost. Its further lines had opened rows the layout
+    // knows nothing of, so a press below them is moved back up to the text
+    // that was drawn there, and one on them goes to the cursor's row.
+    let y = match with_pane(id, |_, pane, _| pane.ghost.take()).and_then(|g| g.rows) {
+        Some((top, h)) if matches!(kind, "click" | "double-click" | "triple-click" | "drag") && y as f32 >= top => {
+            if y as f32 >= top + h { y - h as f64 } else { top as f64 - 1.0 }
+        }
+        _ => y,
+    };
     // View-only buffers refuse every EDIT — but not every action. A rendered
     // help doc is still text you want to lift a form out of, so the mouse
     // family still places and extends a selection, `copy` still reads it back,
@@ -4080,10 +4138,52 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
         };
         let cacheable = pane.md.is_none() && !rows.off;
         let sel = editor.selection_bounds();
+        // The ghost (see [`Ghost`]): where its first line starts, and how
+        // far the rows below the cursor's move down to open rows for the
+        // rest. One whose cursor has gone is dropped here.
+        if pane.ghost.as_ref().is_some_and(|g| g.at != editor.cursor()) {
+            pane.ghost = None;
+        }
+        // Its rows, each with where it starts from the text's left edge:
+        // a line too long for the pane is broken at the edge, as the
+        // buffer's own lines are wrapped, so none of it is out of sight.
+        let ghost_rows: Vec<(f32, String)> = match (&pane.ghost, editor.cursor_position()) {
+            (Some(g), Some((x, _))) => {
+                let (wide, across) = editor.with_buffer(|b| (b.size().0.unwrap_or(0.0), b.scroll().horizontal));
+                let mut rows = Vec::new();
+                for (i, line) in g.text.split('\n').enumerate() {
+                    let mut x = if i == 0 { x as f32 } else { -across };
+                    let mut chars = line.chars().peekable();
+                    loop {
+                        let fit = (((wide - x) / advance).floor() as usize).max(1);
+                        rows.push((x, chars.by_ref().take(fit).collect::<String>()));
+                        if chars.peek().is_none() {
+                            break;
+                        }
+                        x = -across;
+                    }
+                }
+                rows
+            }
+            _ => Vec::new(),
+        };
+        let ghost_at = editor.cursor_position().filter(|_| !ghost_rows.is_empty()).map(|(x, y)| {
+            let line_h = editor.with_buffer(|b| b.metrics().line_height);
+            (x, y, line_h, (ghost_rows.len() - 1) as f32 * line_h)
+        });
+        if let Some(g) = &mut pane.ghost {
+            g.rows = ghost_at.filter(|g| g.3 > 0.0).map(|(_, y, line_h, opened)| (oy + y as f32 + line_h, opened));
+        }
+        // How far a row whose top is TOP is drawn below where it was laid out.
+        let lowered = |top: f32| match ghost_at {
+            Some((_, y, _, opened)) if top > y as f32 + 0.5 => opened as i32,
+            _ => 0,
+        };
         let (font_system, swash) = (&mut state.font_system, &mut state.cache);
         editor.with_buffer(|buffer| {
             for run in buffer.layout_runs() {
                 let selected = sel.is_some_and(|(a, b)| (a.line..=b.line).contains(&run.line_i));
+                let oyi = oyi + lowered(run.line_top);
                 if cacheable && !selected {
                     let top = run.line_top.floor();
                     let h = run.line_height.ceil() as u32;
@@ -4137,6 +4237,31 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
         }
         if rows.rows.len() > ROW_CACHE {
             rows.rows.retain(|_, r| r.used + 1 >= frame);
+        }
+        // The ghost's text, in the body ink thinned toward the background:
+        // the first row from the cursor, over what follows it there, and
+        // each further row on one opened for it, from the text's left edge. Each is drawn on a strip of background and copied in,
+        // which is what clips it to the pane.
+        if let Some((_, gy, line_h, _)) = ghost_at {
+            let ghost_ink = crate::text::blend(bg, theme.text_ink, 0.45);
+            let ascent = crate::text::mono_ascent(px);
+            let drop = pane.editor.with_buffer(|b| {
+                b.layout_runs().find(|r| !r.glyphs.is_empty()).map_or(ascent, |r| r.line_y - r.line_top) - ascent
+            });
+            for (i, (x, line)) in ghost_rows.iter().enumerate() {
+                let x = ox + x;
+                let top = oy + gy as f32 + i as f32 * line_h;
+                let (fx, fy) = (x.floor(), top.floor());
+                let w = ((line.chars().count() as f32 * advance).ceil() as u32).min(fb.width);
+                let h = line_h.ceil() as u32;
+                if w == 0 {
+                    continue;
+                }
+                let mut strip = Framebuffer::new(w, h);
+                strip.fill_rect(Rect { x: 0, y: 0, w, h }, bg);
+                crate::text::draw_mono_line(&mut strip, x - fx, top + drop - fy, px, ghost_ink, line);
+                blit_row(fb, &RowImage { w, h, px: strip.pixels, used: 0 }, fx as i32, fy as i32, clip);
+            }
         }
 
         // The reading view's pictures, over the lines laid out for them.
@@ -4212,7 +4337,7 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
                         continue;
                     }
                     last = Some(run.line_i);
-                    let y = oy + run.line_top + drop - ascent;
+                    let y = oy + run.line_top + drop - ascent + lowered(run.line_top) as f32;
                     if y + run.line_height < cy0 as f32 || y > cy1 as f32 {
                         continue;
                     }
@@ -4282,7 +4407,7 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
                             language::Severity::Open => (theme.text_error, 0x70),
                         };
                         let color = Color::rgba((ink >> 16) as u8, (ink >> 8) as u8, ink as u8, a);
-                        let y = (run.line_top + run.line_height) as i32 - thick;
+                        let y = (run.line_top + run.line_height) as i32 - thick + lowered(run.line_top);
                         for (x, w) in spans {
                             let x0 = (x as i32 + ox as i32).max(cx0).max(0);
                             let x1 = ((x + w.max(1.0)) as i32 + ox as i32).min(cx1).min(fbw);
@@ -5436,6 +5561,113 @@ mod tests {
         assert_eq!(copied.as_deref(), Some("alpha"), "double-click selects the word");
         act(pid, "insert", Some("Z"), 0.0, 0.0);
         assert_eq!(text(pid), "Z beta", "typing replaces the selection");
+    }
+
+    /// A ghost is shown and is not in the buffer: the text, the modified
+    /// flag and undo do not know of it, and whatever moves the cursor ends
+    /// it (docs/suggest-plan.md, G1).
+    #[test]
+    fn a_ghost_is_not_in_the_buffer_and_goes_when_the_cursor_does() {
+        set_vi(false);
+        let id = 971;
+        set_text(id, "(define (f x)\n  (g x))");
+        act(id, "end", None, 0.0, 0.0);
+        set_ghost(id, "\n  (h x)");
+        assert_eq!(ghost(id).as_deref(), Some("\n  (h x)"));
+        assert_eq!(text(id), "(define (f x)\n  (g x))", "the ghost is not text");
+        assert!(!dirty(id), "showing one does not modify the buffer");
+        assert!(!undo(id), "and leaves nothing to undo");
+        assert_eq!(ghost(id).as_deref(), Some("\n  (h x)"), "an undo with nothing to undo moved nothing");
+
+        // One typed character is one undo step with a ghost shown over it.
+        act(id, "insert", Some("!"), 0.0, 0.0);
+        assert_eq!(ghost(id), None, "typing ends it");
+        set_ghost(id, "?");
+        assert!(undo(id));
+        assert_eq!(text(id), "(define (f x)\n  (g x))", "one undo takes the character and no more");
+        assert_eq!(ghost(id), None, "an undo ends it");
+
+        // Every way the cursor leaves: a movement, a jump that is no act, a load.
+        act(id, "end", None, 0.0, 0.0);
+        set_ghost(id, "a");
+        act(id, "left", None, 0.0, 0.0);
+        assert_eq!(ghost(id), None, "a movement ends it");
+        set_ghost(id, "a");
+        goto_line(id, 1);
+        assert_eq!(ghost(id), None, "so does a jump");
+        act(id, "left", None, 0.0, 0.0);
+        goto_line(id, 1);
+        assert_eq!(ghost(id), None, "and coming back to the place does not bring it back");
+        set_ghost(id, "a");
+        set_text(id, "(other)");
+        assert_eq!(ghost(id), None, "a load ends it");
+        set_ghost(id, "a");
+        set_ghost(id, "");
+        assert_eq!(ghost(id), None, "no text takes it away");
+    }
+
+    /// A ghost of several lines opens rows below the cursor's: the buffer's
+    /// rows below are drawn that much lower, unchanged, and a press on one
+    /// of them is a press on the line drawn there.
+    #[test]
+    fn a_ghost_of_several_lines_opens_rows_and_a_press_below_finds_its_line() {
+        set_vi(false);
+        crate::host::testing::reset();
+        let pid = 0;
+        let rect = Rect { x: 0, y: 0, w: 300, h: 200 };
+        crate::host::testing::set_rect(pid, rect);
+        set_text(pid, "(first)\n(second)\n(third)");
+        act(pid, "end", None, 0.0, 0.0);
+        let mut plain = Framebuffer::new(300, 200);
+        draw(pid, &mut plain, rect, false);
+
+        set_ghost(pid, " one");
+        let mut one = Framebuffer::new(300, 200);
+        draw(pid, &mut one, rect, false);
+        let line_h = with_pane(pid, |_, pane, _| pane.editor.with_buffer(|b| b.metrics().line_height)) as usize;
+        let pad = (PAD * crate::host::ui_scale()) as usize;
+        let rows = |fb: &Framebuffer, from: usize, n: usize| fb.pixels[from * 300..(from + n) * 300].to_vec();
+        assert_ne!(rows(&one, pad, line_h), rows(&plain, pad, line_h), "a ghost is drawn on the cursor's row");
+        assert_eq!(rows(&one, pad + line_h, 2 * line_h), rows(&plain, pad + line_h, 2 * line_h), "one line moves nothing");
+
+        set_ghost(pid, " one\n  two\n  three");
+        let mut three = Framebuffer::new(300, 200);
+        draw(pid, &mut three, rect, false);
+        assert_eq!(
+            rows(&three, pad + 3 * line_h, 2 * line_h),
+            rows(&plain, pad + line_h, 2 * line_h),
+            "the two lines below are drawn two rows lower, as they were"
+        );
+        assert_ne!(rows(&three, pad + line_h, 2 * line_h), rows(&plain, pad + 3 * line_h, 2 * line_h), "and the opened rows hold the ghost");
+
+        // One line too long for the pane is broken at its edge onto rows
+        // of its own, so the end of it is never out of sight.
+        set_ghost(pid, &" wide".repeat(30));
+        let mut wide = Framebuffer::new(300, 200);
+        draw(pid, &mut wide, rect, false);
+        let broken = with_pane(pid, |_, pane, _| pane.ghost.as_ref().and_then(|g| g.rows)).expect("rows were opened").1 as usize / line_h;
+        assert!(broken >= 4, "150 characters in a 300 px pane: {broken} rows opened");
+        assert_eq!(rows(&wide, pad + (1 + broken) * line_h, line_h), rows(&plain, pad + line_h, line_h), "and the buffer's next line is below them");
+        set_ghost(pid, " one\n  two\n  three");
+        draw(pid, &mut three, rect, false);
+
+        // "(second)" is drawn on the fourth row now.
+        act(pid, "click", None, 30.0, (pad + 3 * line_h + line_h / 2) as f64);
+        assert_eq!(cursor(pid).0, 1, "a press on the line drawn there");
+        assert_eq!(ghost(pid), None);
+        // A press on an opened row has no line of its own: the cursor's row.
+        act(pid, "buffer-start", None, 0.0, 0.0);
+        act(pid, "end", None, 0.0, 0.0);
+        set_ghost(pid, " one\n  two\n  three");
+        draw(pid, &mut three, rect, false);
+        act(pid, "click", None, 30.0, (pad + line_h + line_h / 2) as f64);
+        assert_eq!(cursor(pid).0, 0, "a press on the ghost's own rows");
+        // With the ghost gone the rows are where they were.
+        let mut after = Framebuffer::new(300, 200);
+        act(pid, "buffer-start", None, 0.0, 0.0);
+        act(pid, "end", None, 0.0, 0.0);
+        draw(pid, &mut after, rect, false);
+        assert_eq!(after.pixels, plain.pixels);
     }
 }
 

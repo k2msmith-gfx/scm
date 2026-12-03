@@ -1,6 +1,7 @@
 # Suggestions as you type in `edit` — plan, 2026-12-02
 
-**Status: G0 MEASURED (2026-12-02), and it is a go; nothing is built.**
+**Status: G0 MEASURED (2026-12-02), a go; G1 BUILT the same day ("G1 as
+built"); G2 onward not started.**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -343,6 +344,63 @@ session are busy too.
 The scripts and every answer are outside the repo, in the session's
 scratch directory; they are a harness (`claude` over stream-json with
 times at each event), the cursor cutter, and the judge.
+
+## G1 as built (2026-12-02)
+
+`edit/src/widget/editorpane.rs` (the `Ghost` a `Doc` holds, `set_ghost`,
+`ghost`, and their part of `act` and `draw`) and two prims in
+`edit/src/scm_binding/editor.rs`: `(%editor-set-ghost id text)` and
+`(%editor-ghost id)`. Three tests. About 150 lines of Rust and 110 of
+tests, as guessed.
+
+**The rows below CAN be opened, and are** — the question this stage was to
+answer by reading `draw`. The buffer is cosmic-text's and its layout cannot
+hold a row that is not text, but `draw` places every row itself: the rows
+below the cursor's are drawn lower by the ghost's further rows, and the
+line numbers and the diagnostics' underlines with them. Nothing of the
+buffer is painted over, as it would be under a popup. The cost is that the
+layout does not know: a mouse press below the opened rows is moved back up
+by their height before it is hit-tested, and one ON them goes to the
+cursor's row (`Ghost::rows`; the test fails without it, the press landing
+two lines low).
+
+What else is not as the stage said:
+
+- **No `ghost` slot in the theme.** The ink is the body ink at 45% over the
+  editor's background (`text::blend`), which is right in a light theme and
+  a dark one with nothing to set. A slot would have been a field ray's
+  modeler must fill (`modeler/src/theme.rs` builds the struct by name), so
+  the next `cargo update -p edit` there would not have compiled. If the
+  ink wants to be a theme's to choose, that is one field in two repos.
+- **A line too long for the pane is broken at its edge** onto further
+  opened rows, as the buffer's own lines are wrapped (at the character,
+  not the word). It was clipped at first, and the end of a suggestion out
+  of sight is a suggestion taken unread.
+- **Three things end a ghost, not one.** Any `act`; any discrete change
+  (a rename, a refactor) and any load; and a cursor found somewhere other
+  than where the ghost was set, at the next draw or read — so a jump that
+  is no `act` (`goto_line`, a search) cannot leave one behind, and coming
+  back to the place does not bring it back.
+
+Left for G2, which is where they are decided:
+
+- The first row is drawn OVER whatever follows the cursor on its row. With
+  the rule "only closing brackets and blanks follow" that hides the
+  closers while the ghost shows.
+- A ghost that runs past the bottom of the pane is cut off there; nothing
+  scrolls to show it. With answers held to five lines it needs the cursor
+  in the pane's last five rows.
+- The ghost is drawn in the mono face a cell at a time, so a character
+  wider than a cell (CJK, an emoji) overlaps its neighbour.
+
+**Run:** `cargo test` 766 passed, 0 failed (edit 196, three of them new);
+`cargo clippy --all-targets` clean. **Looked at:** stills from the film
+mode (`EDIT_FILM_PORT`, `%screenshot-raw`) of a one-line and a four-line
+ghost in `:one-dark` and `:nano-light`, in a pane narrow enough to break
+the longest line. They are not in the repo. **Not run:** the other gates
+(conformance, the fuzzer, the benchmarks, scm-llvm, Emacs, the soak) —
+nothing outside `edit/` changed; ray's modeler, which gets this at its
+next `cargo update -p edit`.
 
 ## Decisions for Kevin
 

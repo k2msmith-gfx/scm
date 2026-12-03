@@ -518,6 +518,25 @@ prim! {
 }
 
 prim! {
+    /// `(%editor-set-ghost id text)` — show TEXT after the cursor of the
+    /// active buffer, dimmed and NOT in the buffer: a suggestion, until
+    /// something inserts it (docs/suggest-plan.md). No text, or "", takes
+    /// it away; so does any `%editor-act`.
+    "%editor-set-ghost", fn editor_set_ghost(id: num, a1: opt_text) {
+        crate::editorpane::set_ghost(id as u32, &a1.unwrap_or_default());
+        Out::Nil
+    }
+}
+
+prim! {
+    /// `(%editor-ghost id)` — the ghost showing at the cursor of the active
+    /// buffer, or #f for none.
+    "%editor-ghost", fn editor_ghost(id: num) {
+        crate::editorpane::ghost(id as u32).map_or(Out::Nil, Out::Text)
+    }
+}
+
+prim! {
     /// `(%editor-take-owned id start end)` — the scene keys owned by the
     /// anchors at character offsets START..END of the active buffer, which
     /// are removed: that text is about to run again (E1).
@@ -791,6 +810,8 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         buffer_set_dialect_prim::install(interp)?,
         buffer_set_tag_prim::install(interp)?,
         buffer_set_status_prim::install(interp)?,
+        editor_set_ghost::install(interp)?,
+        editor_ghost::install(interp)?,
         editor_take_owned::install(interp)?,
         editor_own::install(interp)?,
         editor_owned_clear::install(interp)?,

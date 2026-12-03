@@ -44,8 +44,8 @@ not to reopen.
   each decision rests on, stage by stage, and A5 (the modeler taking this
   pane in place of its own), which is NOT done. If you change what the
   agent does, change `docs/agent.md`.
-- **`docs/suggest-plan.md`** — **G0 measured 2026-12-02, a go; nothing
-  built.** Suggestions as you type in `edit`: dimmed text at the cursor that
+- **`docs/suggest-plan.md`** — **G0 measured 2026-12-02, a go; G1 (the
+  ghost in the pane) built, G2 onward not.** Suggestions as you type in `edit`: dimmed text at the cursor that
   TAB takes, asked of a second `claude` process beside the agent pane's.
   G0's findings: the model is `claude-sonnet-4-6 --thinking disabled` (the
   5.5 models think and cannot be stopped), a spare process per request,

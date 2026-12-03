@@ -485,6 +485,25 @@ mod tests {
         assert_eq!(app::color("viewport-bg"), None);
     }
 
+    /// The ghost from Scheme (docs/suggest-plan.md, G1): set, read back,
+    /// not in the buffer's text, and gone at the next act.
+    #[test]
+    fn a_ghost_is_set_and_read_from_scheme() {
+        crate::editorpane::set_vi(false);
+        let mut s = Session::boot(None, &[]).expect("boots");
+        s.call("(%editor-set-text 1 \"(define (f x)\")");
+        s.call("(%editor-act 1 \"buffer-end\")");
+        assert_eq!(s.eval_to_string("(%editor-ghost 1)").unwrap(), "#f");
+        s.call("(%editor-set-ghost 1 \"\\n  (* x x))\")");
+        assert_eq!(s.eval_to_string("(%editor-ghost 1)").unwrap(), "\"\\n  (* x x))\"");
+        assert_eq!(s.eval_to_string("(%editor-text 1)").unwrap(), "\"(define (f x)\"");
+        s.call("(%editor-act 1 \"left\")");
+        assert_eq!(s.eval_to_string("(%editor-ghost 1)").unwrap(), "#f");
+        s.call("(%editor-set-ghost 1 \"a\")");
+        s.call("(%editor-set-ghost 1)");
+        assert_eq!(s.eval_to_string("(%editor-ghost 1)").unwrap(), "#f", "no text takes it away");
+    }
+
     #[test]
     fn the_standalone_session_types_sends_saves_and_draws() {
         let dir = std::env::temp_dir().join(format!("edit-standalone-{}", std::process::id()));
