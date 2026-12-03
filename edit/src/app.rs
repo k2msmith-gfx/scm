@@ -39,18 +39,19 @@ pub enum Panel {
     Repl,
 }
 
-/// A strip icon: the file tree's, one of the bottom panel's two, or the
-/// agent's.
+/// A strip icon: the file tree's, one of the bottom panel's two, the
+/// agent's, or the mark that says suggestions are on (28-suggest).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
     Files,
     Repl,
     Terminal,
     Agent,
+    Suggest,
 }
 
 /// The strip's icons, left to right.
-const ICONS: [Icon; 4] = [Icon::Files, Icon::Repl, Icon::Terminal, Icon::Agent];
+const ICONS: [Icon; 5] = [Icon::Files, Icon::Repl, Icon::Terminal, Icon::Agent, Icon::Suggest];
 
 /// A draggable edge: the bar between the editor and the panel, the edge
 /// between the file tree and the editor, or the one between the editor and
@@ -89,7 +90,9 @@ struct State {
     /// editor has the height.
     panel: Option<Panel>,
     /// Where the strip's icons were last drawn, for the click.
-    icons: [(Icon, Rect); 4],
+    icons: [(Icon, Rect); 5],
+    /// Suggestions as you type are on (the shell's word: `%suggest-mark`).
+    suggest: bool,
     /// The icon the pointer is over, whose tip shows above it.
     hover: Option<Icon>,
     /// The panel's share of the height above the minibuffer, which dragging
@@ -119,6 +122,7 @@ thread_local! {
         // asked for (an icon, C-c C-z, running a file).
         panel: None,
         icons: ICONS.map(|i| (i, Rect::default())),
+        suggest: false,
         hover: None,
         share: TRANSCRIPT_SHARE,
         files: true,
@@ -478,6 +482,17 @@ pub fn agent_shown() -> bool {
     with(|s| s.agent)
 }
 
+/// Light or dim the strip's suggestions mark. The mode is the shell's
+/// (28-suggest); this is only what the strip shows of it.
+pub fn set_suggest(on: bool) {
+    with(|s| s.suggest = on);
+    crate::host::mark_dirty_ui();
+}
+
+pub fn suggest_on() -> bool {
+    with(|s| s.suggest)
+}
+
 /// The size a window opens at, edit's and the modeler's: Blender's 1920×1080
 /// in logical pixels, kept a little inside the screen (Kevin, 2026-11-14).
 /// `screen` is the monitor's LOGICAL size, when the host could ask.
@@ -512,6 +527,7 @@ impl Icon {
             Icon::Repl => "REPL",
             Icon::Terminal => "terminal",
             Icon::Agent => "agent  M-a",
+            Icon::Suggest => "suggestions as you type  M-i",
         }
     }
 }
@@ -555,6 +571,7 @@ fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::them
             Icon::Repl => shown == Some(Panel::Repl),
             Icon::Terminal => shown == Some(Panel::Terminal),
             Icon::Agent => agent_shown(),
+            Icon::Suggest => suggest_on(),
         };
         let ink = if on { theme.text_accent } else { theme.text_dim };
         if on {
@@ -595,6 +612,16 @@ fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::them
                 let ey = iy + top + (ih - top) * 0.5 - eye * 0.5;
                 for ex in [ix + iw * 0.28 - eye * 0.5, ix + iw * 0.72 - eye * 0.5] {
                     fb.fill_rect(Rect { x: px(ex), y: px(ey), w: px(eye), h: px(eye) }, ink);
+                }
+            }
+            Icon::Suggest => {
+                // A cursor, and text not yet there: a bar and three dots.
+                let line = scale.round().max(1.0);
+                fb.fill_rect(Rect { x: px(ix), y: px(iy), w: px(line), h: px(ih) }, ink);
+                let dot = (iw * 0.16).max(1.0);
+                for k in 0..3 {
+                    let dx = ix + iw * (0.3 + 0.27 * k as f32);
+                    fb.fill_rect(Rect { x: px(dx), y: px(iy + ih - dot * 1.5), w: px(dot), h: px(dot) }, ink);
                 }
             }
         }

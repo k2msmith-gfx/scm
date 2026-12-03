@@ -13,6 +13,17 @@
 ; parameter block) to the REPL transcript.
 
 (define *editor-comp* #f)
+
+; Suggestions as you type (28-suggest), as FORWARD HOOKS: this file's typing
+; path and keys call them, and that one, loading later, says what they do.
+; Round an insert or a backspace: `*suggest-before*` is asked before the
+; act and its answer handed to `*suggest-after*` once the act, the popup
+; and eldoc are done (TYPED is the text inserted, #f for a backspace). TAB
+; asks `*suggest-take*` first, and C-g tells `*suggest-dismiss*`.
+(define *suggest-before* (lambda () #f))
+(define *suggest-after* (lambda (before typed) #f))
+(define *suggest-take* (lambda () #f))
+(define *suggest-dismiss* (lambda () #f))
 ; a %make-state of :all (the pool) :cands (ranked) :sel :start (an offset)
 ; :served (the pool is a language server's, already in its order)
 
@@ -307,9 +318,11 @@ image's, for a .scm buffer). Says so, and answers #f, when there is none."
           ((and (equal? s "K") (equal? (%text (%editor-vi-mode (editor-pane-id))) "NORMAL"))
             (editor-describe))
           (else
-            (%editor-act (editor-pane-id) "insert" s)
-            (when *editor-comp* (editor-comp-refresh))
-            (editor-eldoc)))
+            (let ((before (*suggest-before*)))
+              (%editor-act (editor-pane-id) "insert" s)
+              (when *editor-comp* (editor-comp-refresh))
+              (editor-eldoc)
+              (*suggest-after* before s))))
         #t)
       (else #f))))
 
@@ -324,8 +337,8 @@ image's, for a .scm buffer). Says so, and answers #f, when there is none."
 (define (bind-editor-completion-keys)
   "(bind-editor-completion-keys)  ->  :editor
 
-The editor pane's completion-aware keys — return accepts, TAB completes or
-indents, S-TAB / up / down cycle, C-g closes, backspace narrows — over the
+The editor pane's completion-aware keys — return accepts, TAB takes a
+suggestion, completes or indents, S-TAB / up / down cycle, C-g closes, backspace narrows — over the
 plain ones (bind-editor-pane-keys), which they replace. Call it after that,
 once the pane exists."
   (for-each
@@ -349,6 +362,8 @@ once the pane exists."
         (%when-typing
           (lambda ()
             (cond (*editor-comp* (editor-comp-move 1))
+              ; A suggestion showing: TAB takes it (28-suggest).
+              ((*suggest-take*) #t)
               ; Mid-symbol while typing inserts: complete. Elsewhere
               ; (line starts, vi normal): re-indent.
               ((and (editor-insertish?)
@@ -370,15 +385,19 @@ once the pane exists."
       (list
         "C-g"
         (%when-typing
-          (lambda () (if *editor-comp* (editor-comp-cancel) (%editor-act (editor-pane-id) "escape"))))
+          (lambda ()
+            (*suggest-dismiss*)
+            (if *editor-comp* (editor-comp-cancel) (%editor-act (editor-pane-id) "escape"))))
         "editor-comp-cancel/deselect")
       (list
         "backspace"
         (%when-typing
           (lambda ()
-            (%editor-act (editor-pane-id) "backspace")
-            (when *editor-comp* (editor-comp-refresh))
-            (editor-eldoc)))
+            (let ((before (*suggest-before*)))
+              (%editor-act (editor-pane-id) "backspace")
+              (when *editor-comp* (editor-comp-refresh))
+              (editor-eldoc)
+              (*suggest-after* before #f))))
         "editor-backspace")))
   :editor)
 

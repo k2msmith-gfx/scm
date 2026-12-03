@@ -537,6 +537,14 @@ prim! {
 }
 
 prim! {
+    /// `(%editor-acts id)` — how many `%editor-act`s (and Escapes) the
+    /// active buffer has had: two readings that agree had none between.
+    "%editor-acts", fn editor_acts(id: num) {
+        Out::Num(crate::editorpane::acts(id as u32) as f64)
+    }
+}
+
+prim! {
     /// `(%editor-take-owned id start end)` — the scene keys owned by the
     /// anchors at character offsets START..END of the active buffer, which
     /// are removed: that text is about to run again (E1).
@@ -812,6 +820,7 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         buffer_set_status_prim::install(interp)?,
         editor_set_ghost::install(interp)?,
         editor_ghost::install(interp)?,
+        editor_acts::install(interp)?,
         editor_take_owned::install(interp)?,
         editor_own::install(interp)?,
         editor_owned_clear::install(interp)?,

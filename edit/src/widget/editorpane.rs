@@ -75,8 +75,9 @@ struct ImageBuf {
 /// some other way is dropped where it is next looked at, so none is ever
 /// shown behind a cursor that moved.
 ///
-/// Its first line is drawn from the cursor, over whatever follows on the
-/// row. Each further line gets a row of its own, and so does what is left
+/// Its first line is drawn from the cursor, and what follows the cursor on
+/// its row is drawn after the ghost's end, where taking it would put it.
+/// Each further line gets a row of its own, and so does what is left
 /// of a line too long for the pane: `draw` moves the rows below the
 /// cursor's down to open them, so nothing of the buffer is hidden. The buffer's layout does not know, which is why a mouse press
 /// below is moved back up by the same amount (`rows`).
@@ -140,6 +141,10 @@ struct Doc {
     dirty: bool,
     /// A suggestion shown after the cursor (see [`Ghost`]).
     ghost: Option<Ghost>,
+    /// How many times `act` has been asked anything of this buffer. A
+    /// suggestion is asked for after one act and shown only if no other
+    /// has happened since, whatever it was — a movement, a press, a drag.
+    acts: u64,
     /// An insert-coalescing change is open (see the module doc).
     insert_run: bool,
     undo: Vec<Change>,
@@ -316,6 +321,7 @@ impl Doc {
             bar_grab: None,
             dirty: false,
             ghost: None,
+            acts: 0,
             insert_run: false,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -612,6 +618,11 @@ pub fn set_ghost(id: u32, text: &str) {
         pane.ghost = shows.then(|| Ghost { text: text.to_string(), at: pane.editor.cursor(), rows: None });
     });
     crate::host::mark_dirty_ui();
+}
+
+/// How many acts the active buffer has been asked (see `Doc::acts`).
+pub fn acts(id: u32) -> u64 {
+    with_pane(id, |_, pane, _| pane.acts)
 }
 
 /// The ghost at the cursor of the active buffer, if one is showing there.
@@ -2455,7 +2466,11 @@ pub fn act(id: u32, kind: &str, arg: Option<&str>, x: f64, y: f64) -> Option<Str
     // Any action ends a ghost. Its further lines had opened rows the layout
     // knows nothing of, so a press below them is moved back up to the text
     // that was drawn there, and one on them goes to the cursor's row.
-    let y = match with_pane(id, |_, pane, _| pane.ghost.take()).and_then(|g| g.rows) {
+    let lifted = with_pane(id, |_, pane, _| {
+        pane.acts += 1;
+        pane.ghost.take()
+    });
+    let y = match lifted.and_then(|g| g.rows) {
         Some((top, h)) if matches!(kind, "click" | "double-click" | "triple-click" | "drag") && y as f32 >= top => {
             if y as f32 >= top + h { y - h as f64 } else { top as f64 - 1.0 }
         }
@@ -2966,6 +2981,9 @@ pub fn vi_escape(id: u32) -> bool {
         return false;
     }
     with_pane(id, |fs, pane, _| {
+        // Escape is no `act`, and it ends a ghost as one does.
+        pane.ghost = None;
+        pane.acts += 1;
         if pane.vi.mode != ViMode::Normal
             || !matches!(pane.editor.selection(), Selection::None)
         {
@@ -4228,40 +4246,66 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
                 }
             }
         });
-        // The caret, over the text (cosmic-text drew it under its row's).
-        if cursor_color.a() != 0
-            && let Some((x, y)) = pane.editor.cursor_position()
-        {
-            let line_h = pane.editor.with_buffer(|b| b.metrics().line_height) as u32;
-            blend_rect(fb, x + oxi, y + oyi, 1, line_h, cursor_color, clip);
-        }
         if rows.rows.len() > ROW_CACHE {
             rows.rows.retain(|_, r| r.used + 1 >= frame);
         }
         // The ghost's text, in the body ink thinned toward the background:
-        // the first row from the cursor, over what follows it there, and
-        // each further row on one opened for it, from the text's left edge. Each is drawn on a strip of background and copied in,
-        // which is what clips it to the pane.
-        if let Some((_, gy, line_h, _)) = ghost_at {
+        // the first row from the cursor and each further row on one opened
+        // for it, from the text's left edge. What follows the cursor on
+        // its line — closing brackets, as a rule — is drawn where it will
+        // be once the ghost is taken: after the ghost's end, in its own
+        // ink, and no longer under the ghost's start. Each piece is drawn
+        // on a strip of background and copied in, which is what clips it
+        // to the pane.
+        if let Some((gx, gy, line_h, _)) = ghost_at {
             let ghost_ink = crate::text::blend(bg, theme.text_ink, 0.45);
             let ascent = crate::text::mono_ascent(px);
             let drop = pane.editor.with_buffer(|b| {
                 b.layout_runs().find(|r| !r.glyphs.is_empty()).map_or(ascent, |r| r.line_y - r.line_top) - ascent
             });
-            for (i, (x, line)) in ghost_rows.iter().enumerate() {
+            let h = line_h.ceil() as u32;
+            // (row, x from the text's left edge, text, ink)
+            let mut strips: Vec<(usize, f32, &str, u32)> =
+                ghost_rows.iter().enumerate().map(|(i, (x, line))| (i, *x, line.as_str(), ghost_ink)).collect();
+            let tail = pane.editor.with_buffer(|b| {
+                let c = pane.editor.cursor();
+                b.lines.get(c.line).and_then(|l| l.text().get(c.index..)).unwrap_or("").to_string()
+            });
+            if !tail.is_empty() {
+                let x0 = (ox + gx as f32).floor().max(0.0);
+                let w = (cx1 as f32 - x0).max(0.0) as u32;
+                blit_row(fb, &RowImage { w, h, px: vec![bg; (w * h) as usize], used: 0 }, x0 as i32, (oy + gy as f32).floor() as i32, clip);
+                let closers = tail.chars().all(|c| matches!(c, ')' | ']' | '}' | ' ' | '\t'));
+                let (x, line) = &ghost_rows[ghost_rows.len() - 1];
+                strips.push((
+                    ghost_rows.len() - 1,
+                    x + line.chars().count() as f32 * advance,
+                    &tail,
+                    if closers { theme.code_paren } else { theme.text_ink },
+                ));
+            }
+            for (i, x, line, ink) in strips {
                 let x = ox + x;
                 let top = oy + gy as f32 + i as f32 * line_h;
                 let (fx, fy) = (x.floor(), top.floor());
                 let w = ((line.chars().count() as f32 * advance).ceil() as u32).min(fb.width);
-                let h = line_h.ceil() as u32;
                 if w == 0 {
                     continue;
                 }
                 let mut strip = Framebuffer::new(w, h);
                 strip.fill_rect(Rect { x: 0, y: 0, w, h }, bg);
-                crate::text::draw_mono_line(&mut strip, x - fx, top + drop - fy, px, ghost_ink, line);
+                crate::text::draw_mono_line(&mut strip, x - fx, top + drop - fy, px, ink, line);
                 blit_row(fb, &RowImage { w, h, px: strip.pixels, used: 0 }, fx as i32, fy as i32, clip);
             }
+        }
+
+        // The caret, over the text (cosmic-text drew it under its row's) and
+        // over a ghost, which starts on its pixel.
+        if cursor_color.a() != 0
+            && let Some((x, y)) = pane.editor.cursor_position()
+        {
+            let line_h = pane.editor.with_buffer(|b| b.metrics().line_height) as u32;
+            blend_rect(fb, x + oxi, y + oyi, 1, line_h, cursor_color, clip);
         }
 
         // The reading view's pictures, over the lines laid out for them.
@@ -5604,6 +5648,41 @@ mod tests {
         set_ghost(id, "a");
         set_ghost(id, "");
         assert_eq!(ghost(id), None, "no text takes it away");
+    }
+
+    /// What follows the cursor on its line is drawn after the ghost's end,
+    /// where taking the ghost would put it — a closing bracket is not
+    /// hidden under the suggestion that goes before it.
+    #[test]
+    fn what_follows_the_cursor_is_drawn_after_the_ghost() {
+        set_vi(false);
+        crate::host::testing::reset();
+        let pid = 0;
+        let rect = Rect { x: 0, y: 0, w: 300, h: 100 };
+        crate::host::testing::set_rect(pid, rect);
+        set_text(pid, "(f)");
+        act(pid, "end", None, 0.0, 0.0);
+        act(pid, "left", None, 0.0, 0.0);
+        let mut plain = Framebuffer::new(300, 100);
+        draw(pid, &mut plain, rect, false);
+        set_ghost(pid, " x y");
+        let mut shown = Framebuffer::new(300, 100);
+        draw(pid, &mut shown, rect, false);
+        let (advance, line_h, pad) = with_pane(pid, |_, pane, _| {
+            (crate::text::mono_metrics(pane.applied_px).0, pane.editor.with_buffer(|b| b.metrics().line_height) as usize, (PAD * crate::host::ui_scale()) as usize)
+        });
+        let gutter = with_pane(pid, |_, pane, _| pane.gutter);
+        // The cell a character of the first line is in: is anything drawn there?
+        let inked = |fb: &Framebuffer, col: usize| {
+            let x0 = (pad as f32 + gutter + col as f32 * advance) as usize;
+            let bg = crate::theme::get().editor_bg;
+            (pad..pad + line_h).any(|y| (x0..x0 + advance as usize).any(|x| fb.pixels[y * 300 + x] != bg))
+        };
+        assert!(inked(&plain, 2) && !inked(&plain, 6), "\"(f)\": the bracket is the third cell and the seventh is empty");
+        assert!(!inked(&shown, 2), "the ghost starts with a blank, where the bracket was");
+        assert!(inked(&shown, 3) && inked(&shown, 5), "x and y");
+        assert!(inked(&shown, 6), "and the bracket after them");
+        assert_eq!(text(pid), "(f)");
     }
 
     /// A ghost of several lines opens rows below the cursor's: the buffer's

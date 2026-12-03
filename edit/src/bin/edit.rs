@@ -268,6 +268,7 @@ impl App {
                     Some(app::Icon::Terminal) => "(toggle-panel :terminal)",
                     Some(app::Icon::Files) => "(toggle-files)",
                     Some(app::Icon::Agent) => "(agent-icon-click)",
+                    Some(app::Icon::Suggest) => "(suggest-mode)",
                     _ => "(toggle-panel :repl)",
                 });
             }

@@ -106,6 +106,11 @@ fn install_host_prims(interp: &mut scm::Interp) -> Result<(), scm::EmbedError> {
         Ok(Val::Bool(false))
     })?;
     interp.define_fn("%agent-shown?", |_| Ok(Val::Bool(app::agent_shown())))?;
+    // `(%suggest-mark on)` — light or dim the strip's suggestions mark.
+    interp.define_fn("%suggest-mark", |args| {
+        app::set_suggest(!matches!(args.first(), Some(Val::Bool(false)) | None));
+        Ok(Val::Bool(false))
+    })?;
     // `(%git-ignored dir)` — what git ignores under DIR, relative to it, an
     // ignored directory once with a trailing `/` (ray's prim of the same
     // name, which a standalone without ray answers itself); () outside git.
@@ -234,6 +239,8 @@ impl Session {
         }
         let names: Vec<String> = files.iter().map(|f| lit(f)).collect();
         session.call(&format!("(edit-open-files (list {}))", names.join(" ")));
+        // The strip's suggestions mark, for the project that file is in.
+        session.call("(suggest-on?)");
         session.call("(focus-scene-editor)");
         Ok(session)
     }
@@ -313,6 +320,11 @@ impl Session {
         if self.eval_to_string("(if (search-escape) 1 0)").as_deref() == Ok("1") {
             return true;
         }
+        // A suggestion showing, or one asked for, is dropped — and Escape
+        // then does what Escape does (28-suggest).
+        if typing == Some(app::EDITOR) {
+            self.call("(suggest-dismiss)");
+        }
         if typing == Some(app::EDITOR) && crate::editorpane::vi_escape(app::EDITOR) {
             return true;
         }
@@ -386,9 +398,10 @@ mod tests {
         // squares, 5 px apart, on the strip.
         let (right, y) = ((m.x + m.w) as f64 - 28.0, m.y as f64 + m.h as f64 / 2.0);
         // Left to right: the file tree's, the REPL's, the terminal's — and
-        // then the agent's, which is the one at the right end.
+        // then the agent's and the suggestions mark, which is the one at
+        // the right end.
         let slot = |from_right: f64| (right - from_right * (15.0 + 5.0) - 7.5, y);
-        (slot(3.0), slot(2.0), slot(1.0))
+        (slot(4.0), slot(3.0), slot(2.0))
     }
 
     /// The window's opening size (Kevin, 2026-11-14): 1920×1080 on the Mac's
@@ -502,6 +515,188 @@ mod tests {
         s.call("(%editor-set-ghost 1 \"a\")");
         s.call("(%editor-set-ghost 1)");
         assert_eq!(s.eval_to_string("(%editor-ghost 1)").unwrap(), "#f", "no text takes it away");
+    }
+
+    /// Suggestions as you type, round a source that answers at once
+    /// (docs/suggest-plan.md, G2): the switch and where it is kept, when a
+    /// suggestion is asked for and when it is not, typing through one, and
+    /// TAB, C-g and Escape.
+    #[test]
+    fn suggestions_are_asked_for_shown_typed_through_and_taken() {
+        let dir = std::env::temp_dir().join(format!("edit-suggest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        let file = format!("{dir}/a.scm");
+        std::fs::write(&file, "(define (f x)\n(g x))\n").unwrap();
+        std::fs::write(format!("{dir}/m.rs"), "fn main() {}\n").unwrap();
+        crate::editorpane::set_vi(false);
+        app::resize(900, 600, 1.0);
+        let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
+        s.call(&format!(
+            r#"(set! *suggest-file* "{dir}/suggest.scm")
+               (set! *suggest-read* #f)
+               (set! *suggest-states* (make-hash-table equal?))
+               (define asked '()) (define cancels 0) (define stops 0)
+               (define answer "abcdef")
+               (define held #f)       ; a key kept unanswered, when the source is told to wait
+               (define wait #f)
+               (set! *suggest-source*
+                 (lambda (op . args)
+                   (case op
+                     ((:ask) (set! asked (cons (car args) asked))
+                             (let ((key (cdr (assq :key (car args)))))
+                               (if wait (set! held key) (suggest-answer key answer))))
+                     ((:cancel) (set! cancels (+ cancels 1)))
+                     ((:stop) (set! stops (+ stops 1)))
+                     (else #f))))"#
+        ));
+        let n = |s: &mut Session, what: &str| s.eval_to_string(what).unwrap();
+        let ghost = |s: &mut Session| s.eval_to_string("(%editor-ghost 1)").unwrap();
+        let text = |_: &mut Session| crate::editorpane::text(app::EDITOR);
+        let end_of_first_line = |s: &mut Session| s.call("(begin (%editor-goto-line 1 0) (%editor-act 1 \"end\"))");
+
+        // Off, as it starts: typing asks nothing, and TAB is what it was —
+        // at a line's start it indents.
+        assert_eq!(n(&mut s, "(suggest-on?)"), "#f");
+        assert!(!app::suggest_on());
+        end_of_first_line(&mut s);
+        s.text(" ");
+        assert_eq!(n(&mut s, "(length asked)"), "0", "nothing is asked while the mode is off");
+        s.call("(%editor-goto-line 1 1)");
+        s.key("tab");
+        assert_eq!(text(&mut s), "(define (f x) \n  (g x))\n", "TAB with no ghost still indents");
+
+        // On: M-i. The strip's mark lights and the project is filed.
+        s.key("M-i");
+        assert_eq!(n(&mut s, "(suggest-on?)"), "#t");
+        assert!(app::suggest_on(), "the mark on the strip");
+        let filed = std::fs::read_to_string(format!("{dir}/suggest.scm")).unwrap();
+        assert!(filed.contains("edit-suggest-"), "{filed}");
+
+        // An insert at a line's end asks, with the text either side of the
+        // cursor, and the answer shows as a ghost.
+        end_of_first_line(&mut s);
+        s.text("(");
+        assert_eq!(n(&mut s, "(length asked)"), "1");
+        assert_eq!(n(&mut s, "(cdr (assq :language (car asked)))"), "\"scheme\"");
+        assert!(n(&mut s, "(cdr (assq :file (car asked)))").ends_with("/a.scm\""));
+        let before = n(&mut s, "(cdr (assq :before (car asked)))");
+        assert!(before.ends_with("(define (f x) (\""), "{before}");
+        assert!(n(&mut s, "(cdr (assq :after (car asked)))").contains("(g x))"));
+        assert_eq!(ghost(&mut s), "\"abcdef\"");
+        let shown = text(&mut s);
+
+        // Typing what it says keeps the rest, and asks nothing.
+        for c in ["a", "b", "c"] {
+            s.text(c);
+        }
+        assert_eq!(ghost(&mut s), "\"def\"", "three characters typed through");
+        assert_eq!(n(&mut s, "(length asked)"), "1", "typing through asks nothing");
+        // TAB takes it: in the buffer, as one undo step, and nothing asked.
+        s.key("tab");
+        assert_eq!(ghost(&mut s), "#f");
+        assert!(text(&mut s).starts_with("(define (f x) (abcdef"), "{}", text(&mut s));
+        assert_eq!(n(&mut s, "(length asked)"), "1");
+        s.call("(%editor-undo 1)");
+        assert!(text(&mut s).starts_with("(define (f x) (abc\n") || text(&mut s).starts_with("(define (f x) (abc)\n"), "one undo takes the ghost and no more: {}", text(&mut s));
+        assert_ne!(text(&mut s), shown);
+
+        // Anything else typed replaces it: a new request, the old ghost gone.
+        s.text("z");
+        assert_eq!(n(&mut s, "(length asked)"), "2");
+        assert_eq!(ghost(&mut s), "\"abcdef\"", "the new answer");
+        // C-g drops it and asks nothing.
+        s.key("C-g");
+        assert_eq!(ghost(&mut s), "#f");
+        assert_eq!(n(&mut s, "(length asked)"), "2");
+
+        // Not asked: in the middle of a line.
+        s.call("(begin (%editor-goto-line 1 0) (%editor-act 1 \"home\"))");
+        s.text("q");
+        assert_eq!(n(&mut s, "(length asked)"), "2", "text follows the cursor");
+        // Not asked: a completion popup is up. (The source answers nothing
+        // while TAB opens it, or TAB would take the answer.)
+        s.call("(set! answer \"\")");
+        end_of_first_line(&mut s);
+        s.call("(%editor-act 1 \"enter\")");
+        for c in ["(", "s", "t", "r"] {
+            s.text(c);
+        }
+        let so_far = n(&mut s, "(length asked)");
+        s.key("tab");
+        assert_eq!(n(&mut s, "(if *editor-comp* 1 0)"), "1", "TAB with no ghost still completes");
+        s.call("(set! answer \"zz\")");
+        s.text("i");
+        assert_eq!(n(&mut s, "(if *editor-comp* 1 0)"), "1");
+        assert_eq!(n(&mut s, "(length asked)"), so_far, "nothing is asked under the popup");
+        assert_eq!(ghost(&mut s), "#f");
+        s.key("C-g");
+        // Not asked: vi's normal mode, where a typed character is a command
+        // — the `a` that enters insert mode among them.
+        crate::editorpane::set_vi(true);
+        s.escape();
+        let so_far = n(&mut s, "(length asked)");
+        s.text("x");
+        s.text("A");
+        assert_eq!(n(&mut s, "(length asked)"), so_far, "a vi command is not an insert");
+        s.text("y"); // …and in insert mode it is one
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), so_far.parse::<u32>().unwrap() + 1);
+        assert_eq!(ghost(&mut s), "\"zz\"");
+        // Escape drops the ghost and still leaves insert mode, on one press.
+        s.escape();
+        assert_eq!(ghost(&mut s), "#f");
+        assert_eq!(n(&mut s, "(%text (%editor-vi-mode 1))"), "\"NORMAL\"");
+        crate::editorpane::set_vi(false);
+        // Not asked: a buffer in a language the mode does not apply in.
+        s.call(&format!("(open-path \"{dir}/m.rs\")"));
+        let so_far = n(&mut s, "(length asked)");
+        s.call("(%editor-act 1 \"buffer-end\")");
+        s.text("x");
+        assert_eq!(n(&mut s, "(length asked)"), so_far, "a Rust buffer");
+        s.call(&format!("(open-path \"{file}\")"));
+
+        // An answer that comes late is shown only where it was asked: a
+        // movement since, and it is dropped.
+        s.call("(set! wait #t)");
+        end_of_first_line(&mut s);
+        s.text(" ");
+        assert_eq!(ghost(&mut s), "#f", "asked, not yet answered");
+        assert_eq!(n(&mut s, "(suggest-answer held \"late\")"), "#t", "the cursor has not moved");
+        assert_eq!(ghost(&mut s), "\"late\"");
+        s.text(" ");
+        s.call("(%editor-act 1 \"left\")");
+        s.call("(%editor-act 1 \"right\")");
+        assert_eq!(n(&mut s, "(suggest-answer held \"late\")"), "#f", "there and back is still a movement");
+        assert_eq!(ghost(&mut s), "#f");
+        // Escape with one asked for: the source is told, and the answer dropped.
+        s.text(" ");
+        let cancelled = n(&mut s, "cancels").parse::<u32>().unwrap();
+        s.escape();
+        assert_eq!(n(&mut s, "cancels").parse::<u32>().unwrap(), cancelled + 1);
+        assert_eq!(n(&mut s, "(suggest-answer held \"late\")"), "#f");
+        s.call("(set! wait #f)");
+
+        // Off with a ghost showing: it goes at once, and the source stops.
+        s.text(" ");
+        assert_eq!(ghost(&mut s), "\"zz\"");
+        s.call("(suggest-mode)");
+        assert_eq!(ghost(&mut s), "#f");
+        assert_eq!(n(&mut s, "stops"), "1");
+        assert!(!app::suggest_on());
+        let so_far = n(&mut s, "(length asked)");
+        s.text(" ");
+        assert_eq!(n(&mut s, "(length asked)"), so_far);
+        assert!(!std::fs::read_to_string(format!("{dir}/suggest.scm")).unwrap().contains("edit-suggest-"), "off is filed too");
+
+        // The choice survives a restart: on, then everything forgotten but
+        // the file.
+        s.call("(suggest-mode #t)");
+        s.call("(begin (set! *suggest-read* #f) (set! *suggest-states* (make-hash-table equal?)) (set! *suggest-marked* 'unset))");
+        app::set_suggest(false);
+        assert_eq!(n(&mut s, "(suggest-on?)"), "#t", "read back from the file");
+        assert!(app::suggest_on());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

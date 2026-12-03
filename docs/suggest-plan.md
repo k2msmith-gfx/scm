@@ -1,7 +1,8 @@
 # Suggestions as you type in `edit` — plan, 2026-12-02
 
 **Status: G0 MEASURED (2026-12-02), a go; G1 BUILT the same day ("G1 as
-built"); G2 onward not started.**
+built"); G2 BUILT too ("G2 as built") — the mode, its switch and its keys, with
+nothing yet to ask; G3 onward not started.**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -417,6 +418,82 @@ the longest line. They are not in the repo. **Not run:** the other gates
 (conformance, the fuzzer, the benchmarks, scm-llvm, Emacs, the soak) —
 nothing outside `edit/` changed; ray's modeler, which gets this at its
 next `cargo update -p edit`.
+
+## G2 as built (2026-12-02)
+
+`edit/scm/28-suggest.scm` (in `SHELL` and `EMBEDDED`): the mode and
+`(suggest-mode)`, when a suggestion is asked for, `(suggest-answer key
+text)`, typing through, the keys. Four forward hooks in
+`edit/scm/09-complete.scm` on the typing path, TAB and C-g. The
+standalone's part in `edit/scm/host/standalone.scm` (the file the state is
+kept in, the menu entry) and `edit/src/app.rs` (the mark on the strip).
+About 200 lines of Scheme and 90 of Rust; two tests, 190 lines.
+
+**With no source there is nothing to ask, and it says so.** G3 supplies
+`*suggest-source*`. Until then M-i answers "suggestions on — but nothing
+is there to ask yet", which is the truth of this stage in use.
+
+**The source's shape.** A procedure of an operation: `(source :ask
+REQUEST)`, `(source :cancel)`, `(source :stop)`. REQUEST is an alist —
+`:key :file :language :before :after`, the text either side of the cursor
+WHOLE: what is sent of it is the source's to bound. It answers when it
+likes with `(suggest-answer KEY TEXT)`; an answer to anything but the
+request last asked is dropped, so a source need not be exact about
+`:cancel`.
+
+What is not as the stage said:
+
+- **The shell asks at once; the pause is the source's.** "The pause" was
+  always G3's, in Rust, since the shell has no clock. So in G2 every
+  qualifying insert or backspace is an `:ask`, each cancelling the last,
+  and G3's source is what waits before it sends.
+- **"Where the cursor still is" is the pane's count of acts, not a count
+  the shell keeps.** `(%editor-acts id)` — every `%editor-act` and every
+  Escape adds one. A request's key is the buffer, the cursor's offset and
+  that count, and its answer shows only where all three hold. So a
+  movement, a click, a drag or any key since makes the answer one for
+  somewhere else, including there-and-back, which an offset alone would
+  let through. Two of the plan's rules need no test of their own for it:
+  "no selection" (an insert leaves none, and making one is an act) and
+  "the last thing was an insert or a backspace" (anything else is an act).
+- **Typing through needs the buffer to have taken exactly what was
+  typed.** With bracket pairing on, typing `(` puts `()`; the ghost's `(`
+  matched and its rest would have shown before a `)` it did not expect.
+  Where the buffer grew by more or less than the typed text, the ghost
+  goes and a new request is made.
+- **A vi command is not an insert.** The rule is asked BEFORE the act: `A`
+  or `i` typed in normal mode leaves the pane in insert mode at a line's
+  end, and asked after, that looked like typing.
+- **Escape is told in Rust.** With the editor typing, the standalone's
+  Escape never reaches the shell's handler list (`Session::escape` returns
+  first), so it calls `(suggest-dismiss)` on its way, and
+  `editorpane::vi_escape` drops the ghost and counts as an act. One press
+  still leaves vi's insert mode.
+- **What follows the cursor is drawn after the ghost** — the first of
+  G1's three left-overs, closed here because bracket pairing makes it the
+  ordinary case: `(add-cuboid :size […]|)`. The closer is shown where
+  taking the ghost would put it, at the end of the ghost's last row, and
+  the caret is drawn over the ghost's first pixel.
+- **The mark is a fifth icon on the standalone's strip** (a cursor and
+  three dots; lit when on, a click flips it, its tip names M-i), and the
+  state is filed in `~/.config/edit/suggest.scm` as the list of projects
+  it is on in. A project is what the agent takes it to be: the buffer's
+  git checkout, else its directory. **The modeler gets the shell, the key
+  and the menu-less mode, and neither the mark nor the file** — its strip
+  and its config are its own (D5).
+
+Still left from G1: a ghost past the bottom of the pane is cut off, and a
+character wider than a cell overlaps its neighbour.
+
+**Run:** `cargo test` 768 passed, 0 failed (edit 198: the shell test and
+one for the closer drawn after the ghost are new); `cargo clippy
+--all-targets` clean. **Looked at:** stills from the film mode, of the
+mode going on, a one-line and a three-line suggestion before a closing
+bracket, three characters typed through, and one taken. **Not run:** the
+other gates (nothing outside `edit/` changed). **Not tried:** a real
+window — the tests and the stills drive `on-key` and `on-text`, so a real
+key event, and a real click on the strip's mark (`bin/edit.rs`), have not
+been pressed by anyone.
 
 ## Decisions for Kevin
 

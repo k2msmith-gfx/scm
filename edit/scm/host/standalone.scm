@@ -601,6 +601,43 @@ the shell's own (edit/scm/)?"
                 (get-output-string out))
               "\n")))))
 
+; SUGGESTIONS ARE ON OR OFF BY PROJECT, AND STAY SO (28-suggest): the
+; projects they are on in are filed in ~/.config/edit/suggest.scm, and the
+; mark at the right of the strip shows the state for the buffer's project.
+(define *suggest-file* "~/.config/edit/suggest.scm")
+(define *suggest-read* #f)
+
+(define (suggest-states-load)
+  (unless *suggest-read*
+    (set! *suggest-read* #t)
+    (guard (e (#t #f))
+      (let ((path (expand-home *suggest-file*)))
+        (when (file-exists? path)
+          (for-each (lambda (project) (when (string? project) (hash-table-set! *suggest-states* project #t)))
+                    (call-with-input-file path read)))))))
+
+(define (suggest-states-save)
+  (guard (e (#t (echo "suggest: could not save " *suggest-file* ": " (*show-value* e))))
+    (spit (expand-home *suggest-file*)
+          (string-append
+            ";; The projects suggestions as you type are ON in (edit, 28-suggest).\n"
+            (let ((out (open-output-string)))
+              (write (filter (lambda (project) (hash-table-ref/default *suggest-states* project #f))
+                             (hash-table-keys *suggest-states*))
+                     out)
+              (get-output-string out))
+            "\n"))))
+
+(set! *suggest-state-ref*
+  (lambda (project) (suggest-states-load) (hash-table-ref/default *suggest-states* project #f)))
+(set! *suggest-state-set!*
+  (lambda (project on)
+    (suggest-states-load)
+    (unless (eq? on (hash-table-ref/default *suggest-states* project #f))
+      (hash-table-set! *suggest-states* project on)
+      (suggest-states-save))))
+(set! *suggest-mark* %suggest-mark)
+
 (define *agent-session-file* "~/.config/edit/agent-sessions.scm")
 (define *agent-sessions-read* #f)
 
@@ -700,7 +737,8 @@ the shell's own (edit/scm/)?"
         (list "Copy" scene-editor-copy "s-c")
         (list "Paste" scene-editor-paste "s-v")
         (list "Find…" search-forward "C-s")
-        (list "Replace…" query-replace "M-%")))
+        (list "Replace…" query-replace "M-%")
+        (list "Suggestions on / off" suggest-mode "M-i")))
 (define-menu
   :help
   (list (list "back" editor-back) (list "toggle source" toggle-markdown-view)))
