@@ -1,0 +1,242 @@
+# Suggestions as you type in `edit` — plan, 2026-12-02
+
+**Status: PROPOSED. Nothing is built and nothing is measured.** Every
+size below is a guess until G0, and G0 can end the plan.
+
+Kevin, 2026-12-02: *"so how do I add code-assist to my editor agent ? This
+is where as you type it suggests next lines of code"*.
+
+Kevin, the same day, on reading this plan: *"I would prioritize scheme (scm
+standalone or in ray) as a priority. Also the coding assist mode needs to
+be toggle-able."* Both are taken: see "Scheme first" and "The toggle", and
+the stages are ordered by them. "In ray" is read here as ray's Scheme — a
+scene or a script edited in `edit`, with or without a ray started
+(`M-x ray-start`). Whether it also means the modeler's own pane is D5.
+
+So: while you type in a buffer, the editor asks a model what comes next
+and shows the answer dimmed at the cursor — text that is not in the buffer
+until TAB puts it there. It is a second use of the login the agent pane
+already has ([agent.md](agent.md), [agent-panel-plan.md](agent-panel-plan.md)),
+not a feature of the conversation in the pane.
+
+A bare path here is this repo; a `ray/` prefix is the other.
+
+## What exists
+
+Read at scm `cf24cde`, `claude` 2.1.303.
+
+| needed | what there is | where |
+|---|---|---|
+| text drawn that is not in the buffer | **nothing.** The pane draws the buffer, the selection, the cursor and underlines for diagnostics. No prim takes text to show at a position. | `edit/src/widget/editorpane.rs` (`draw`, 3966) |
+| a place on the typing path | the `:editor-completion` text handler: after each insert it refreshes the completion popup and `(editor-eldoc)`. Backspace does the same in `bind-editor-completion-keys`. | `edit/scm/09-complete.scm` 296–312, 374–381 |
+| "the user has paused" | **nothing.** The shell has no timer; the one hold timer (the marking menu's) is the host's event loop. | `edit/scm/00-base.scm` 17 |
+| an answer arriving off the UI thread | a thread queues, calls `wake()`, and the host runs `*wake-hooks*` on the thread that owns the panes. Seven things already come back this way, the agent among them. | `edit/src/wake.rs`, `edit/scm/14-remote.scm` 133–166 |
+| a model to ask, with no credential in the editor | `claude -p` over stream-json, one process per conversation, started without the API-key variables. | `edit/src/agent.rs` |
+| a second conversation beside the pane's | **not as it stands.** The agent's state is one thread-local with ONE process slot, and `send` with a different profile kills the process that is there (997–1030); it also refuses while a turn is being answered. A suggester sharing it would end the pane's conversation at the first keystroke. | `edit/src/agent.rs` 681–725 |
+| stopping a request that is out of date | the interrupt `control_request`, which the CLI answers at once and survives. | agent-panel-plan.md, "One process per conversation" |
+| TAB | taken: it cycles the popup, completes mid-symbol, and indents otherwise. | `edit/scm/09-complete.scm` 347–357 |
+| an HTTP client | **none.** `edit` depends on `serde_json` and no network crate. | `edit/Cargo.toml` |
+
+**The one number there is.** agent-panel-plan.md measured a warm process,
+Haiku, trivial turns: 0.01 s before the model is asked, **1.2 s to the
+first token**, 1.2–1.3 s to the end of the turn. That was the agent's
+profile — Claude Code's whole system prompt and its tools. A suggester's
+profile is far smaller, and whether that moves the 1.2 s is the first thing
+G0 measures. At 1.2 s a suggestion is something that appears when you stop,
+not something that keeps up with typing.
+
+## The shape
+
+    edit/src/suggest.rs               the suggester: its own process, the pause, the request in flight
+    edit/src/scm_binding/suggest.rs   the %suggest-* prims
+    edit/src/widget/editorpane.rs     the ghost: held by the Doc, drawn by draw, cleared by act
+    edit/scm/28-suggest.scm           when to ask, what to send, the keys, the source
+    edit/scm/09-complete.scm          two calls on the typing path, beside (editor-eldoc)
+
+Four parts, each replaceable without the others.
+
+**The ghost.** `(%editor-set-ghost id text)` and `(%editor-ghost id)`. The
+pane holds the text against the cursor's offset and draws it after the
+cursor in a theme ink of its own (`ghost`). It is not in the buffer: not
+saved, not searched, not in undo, not sent to a backend, not what
+`editor_read` hands the agent. Any `act` clears it, so no path can leave
+one behind a moved cursor; the shell sets it again where it should stay
+(below, "typing through").
+
+**The pause.** Rust, because the shell has no clock. `(%suggest-request
+key text)` records the request and a count; a thread sleeps the delay and
+sends only if the count has not moved. A request in flight when a newer
+one is recorded is interrupted. The answer queues and wakes the host;
+`(%suggest-poll)` on `*wake-hooks*` returns `(key text)`, and the shell
+shows it only if KEY — buffer, offset, and a count of edits — is still
+where the cursor is.
+
+**The source.** `*suggest-source*`, a procedure of the request. The first
+one is `claude`; a local model (G7) is another. What a request carries:
+the file's name and language, the text before the cursor (bounded), the
+text after it (bounded, smaller). What comes back is the text to insert
+and nothing else. The shell trims it: a code fence the model added, a tail
+that repeats what already follows the cursor, anything past a cap of lines.
+
+**The suggester's `claude`.** A process of its own in `suggest.rs`, built
+from `agent.rs`'s `argv`, `claude_bin`, `subscription_only`, `user_line`
+and `write_line` (made `pub(crate)`), with none of the agent's asks, tool
+calls or login. Its profile: the fast model, `system_prompt` REPLACED by a
+few lines ("continue this code; answer with the code only"), no tools, no
+MCP, `setting_sources` empty so no hook or plugin runs, one turn.
+
+One thing the agent's design gets wrong for this use: **a conversation
+remembers.** Every request sent down one process becomes history, so the
+hundredth suggestion would be asked with ninety-nine earlier buffers in
+front of it. A process per request costs 0.6–1.3 s before the model is
+asked. The candidates are a spare process started while idle and used for
+one request, or one process recycled every N requests; G0 measures both.
+
+## Scheme first
+
+Scheme is the language this is built for and judged in: a plain scm
+program, and ray's Scheme (a scene, a script under `ray/scripts/scm`).
+Rust and Lisp buffers get nothing until G6, and the suggester is off in
+every `*non-scheme-languages*` buffer until then.
+
+That is not only an order of work. Scheme is where a model on its own is
+weakest and the editor is strongest:
+
+- **The model does not know the names.** ray's verbs, their keyword
+  arguments (`:at`, `:rotate`), scm's own extensions and the editor's shell
+  are in no training set. The editor has a live image that does know them:
+  the backend's `:signature` and `:doc` for a name, `:complete` for what is
+  bound (`edit/scm/07-backend.scm`). So a Scheme request carries the
+  signature of the form the cursor is in — what eldoc already shows — and
+  the signatures of the other heads called in the enclosing top-level form.
+  With a ray started those are ray's verbs; without one they are the
+  editor's image, and ray's Scheme half as the index holds it.
+- **The reader can check the answer.** A suggestion that leaves the buffer
+  unreadable is cut back to the longest prefix whose brackets balance
+  against what follows the cursor (`edit/src/sexp.rs`), and one that still
+  does not read is not shown. No such check exists for Rust.
+- **Closing brackets are the editor's, not the model's.** The request ends
+  at the cursor inside an open form; the answer is asked for up to the end
+  of the form it is in, and the trimming drops closers the buffer already
+  has.
+- **What a wrong name looks like is known.** A head the image does not
+  bind and the buffer does not define is a guess. G4 measures how often
+  that happens with and without the signatures; whether such a suggestion
+  is dropped or shown is decided on that number.
+
+G0 therefore measures on Scheme: files from `edit/scm` and scenes from
+`ray/examples`, cut at a cursor, with and without the signatures.
+
+## The toggle
+
+The mode is one switch, and it is always in reach:
+
+- `(suggest-mode)` flips it; `(suggest-mode #t)` and `(suggest-mode #f)`
+  set it. `M-x suggest-mode`, a key (proposed `M-i`, to be checked against
+  the keymap at G2), an entry in the editor's menu, and a mark on the
+  status strip that shows the state and flips it on a click, as the robot
+  icon does for the agent's column.
+- **Off is off at once**: the ghost goes, a request in flight is
+  interrupted, the pause is dropped, and the suggester's process is
+  stopped. Nothing is sent while it is off, and no process waits.
+- **On starts nothing** until the first pause in a buffer it applies to.
+- The state is the user's, kept per project where the agent's session is
+  kept, and starts OFF where nothing is kept (D3).
+- A second switch under it, per language (`*suggest-languages*`, at first
+  Scheme only), so turning the mode on in a Rust buffer says why nothing
+  happens.
+
+## When it asks
+
+Only when all of these hold; otherwise there is no request and no ghost.
+
+- the mode is on, and the buffer's language is one it applies to;
+- the buffer has a file, is not view-only, and typed characters insert
+  (`editor-insertish?`: vi's insert or replace mode, or vi off);
+- no selection, no completion popup (`*editor-comp*`), no prefix key armed;
+- the cursor is at the end of its line, or only closing brackets and
+  blanks follow it;
+- the last thing that happened was an insert or a backspace — not a
+  movement, a click or a load.
+
+**Typing through.** If the character typed is the ghost's next character,
+the ghost loses that character and stays; nothing is asked. Anything else
+clears it and starts the pause again.
+
+**Keys.** TAB takes the whole ghost when one is showing, as one undo step;
+with none showing TAB is what it is today. `C-g` drops it. Escape drops it
+and then does what Escape does, so vi still leaves insert mode on one
+press. Taking a word or a line at a time is G5.
+
+## Stages
+
+Each leaves `cargo test -p edit` green. G1 and G2 need no model and are
+worth having whatever G0 says.
+
+| | what | exit criterion |
+|---|---|---|
+| **G0** | **Measure, on Scheme.** A scratch script against the real `claude` with the suggester's profile, over cursors cut in `edit/scm` files and `ray/examples` scenes. How many answers read, and how many call only names that exist, with and without the signatures. First token and end of turn, for a one-line and a five-line answer, with about 2k and about 8k tokens sent. The same for a process's FIRST turn when it was started beforehand (is the 0.6–1.3 s paid before the first line on stdin?). Request 50 down one process: does the time or the answer drift. How long an interrupt takes to free the process for the next request. What 100 requests do to the subscription's five-hour figure (`usage()`). | a table here under "G0 as measured"; D1 and D2 answered with evidence; a go or a stop |
+| **G1** | **The ghost.** The two prims; the Doc's field; `draw` shows it in the `ghost` ink in both themes; `act` clears it. A ghost of several lines: read `draw` first and say here whether the rows below can be opened or the further lines are painted over what is there, as the popup is. | a test sets a ghost and asserts the buffer's text, its modified flag and its undo are untouched, and that a movement clears it; filmed on the journal: one line and four lines, light and dark |
+| **G2** | **The shell around a fake source.** `28-suggest.scm` in `SHELL` and `EMBEDDED`; the rules of "When it asks"; typing through; TAB, `C-g`, Escape; the whole of "The toggle" — the procedure, the key, the menu entry, the mark on the strip, the state kept per project; Scheme buffers only. The source is a procedure a test supplies, answering at once. | tests through the standalone shell: TAB inserts the ghost as one undo step; TAB with no ghost still completes and still indents; typing the ghost's first three characters leaves the rest; nothing is asked in vi normal mode, with a popup up, mid-line, in a Rust buffer, or with the mode off; turning it off with a ghost showing removes the ghost and tells the source to stop; the state survives a restart |
+| **G3** | **The pause and the process.** `suggest.rs` and its prims: the delay, the count, the interrupt of a stale request, the queue and the wake; the process kept as G0 says (spare or recycled); stderr drained; `stop()` at exit. The agent's `Shared` is not touched. | against a fake `claude` (`EDIT_CLAUDE_BIN`, as A2): ten keys typed 50 ms apart make ONE request; an answer for an offset the cursor has left is not shown; a request during an agent turn leaves the agent's process and its turn alive, and the reverse |
+| **G4** | **Scheme, in real use.** The prompt; the bounds on what is sent; the signatures from the buffer's backend, the editor's image or a started ray; the cut to balanced brackets and the read check; the trimming. Turning the mode off stops the process. `docs/agent.md` gains a section. | tests: an answer with one closer too many is shown without it, one that does not read is not shown, and a request made in a scene with a stand-in ray carries the verb's signature. Then Kevin's use is the gate: a day in `edit/scm/*.scm` and a day in a ray scene with ray started; the median pause-to-ghost time and the share of ghosts taken, logged, set down here |
+| **G5** | **Comfort.** Take a word (`M-right`) or a line; what to do with a suggestion that calls a name nothing binds, on G4's number. | by use |
+| **G6** | **Other languages.** Rust and Lisp buffers, through `*suggest-languages*`: what each sends in place of signatures (a language server's hover, SBCL's arglist) and what stands in for the read check. | a day in `edit/src` |
+| **G7** | **A local source,** only if G4 says the wait is the problem. A fill-in-the-middle model served on localhost; plain HTTP over a `TcpStream` or a `curl` child, so `edit` gains no crate. | the same shell tests with `*suggest-source*` changed and nothing else; the median time beside G4's |
+
+Guessed sizes: G1 about 150 lines of Rust; G2 about 250 of Scheme; G3
+about 350 of Rust; tests as much again.
+
+## Decisions for Kevin
+
+Each has a recommendation; none is taken.
+
+- **D1 — which source first.** `claude` on the subscription (no credential,
+  no install, about a second), the Claude API with a key (the editor would
+  hold or read a credential, which agent.md says it never does, and needs
+  an HTTP client), or a local model (fast, private, a model to install and
+  keep). *Recommended: `claude` first, behind `*suggest-source*`, and G0
+  decides whether it is worth going past G2 with it.*
+- **D2 — which model.** The suggester's own setting, not the pane's
+  `/model` (which defaults to `opus`). *Recommended: `haiku`, changed only
+  by measurement.*
+- **D3 — on or off at start.** That it can be turned on and off is
+  DECIDED (Kevin, 2026-12-02: "toggle-able"; "The toggle" above). What is
+  left is where it starts. It sends the text round the cursor to Anthropic
+  on every pause, unasked, and spends the subscription's allowance doing
+  it; the agent pane does neither until you press Return. *Recommended:
+  off the first time in a project, and after that as you left it.*
+- **D4 — TAB.** *Recommended: TAB takes the ghost when one shows.* The
+  cost: at the end of a symbol, with a ghost showing, TAB no longer opens
+  the completion popup; `C-g` then TAB does.
+- **D5 — the modeler.** It takes `edit` by git, so the ghost and the shell
+  arrive with the next `cargo update -p edit`. Scheme first makes this
+  the more likely next step, since a scene in the modeler is a buffer whose
+  image IS ray's and every verb's signature is at hand. *Recommended: the
+  standalone through G4 first — a scene edited in `edit` with ray started
+  is the same request — then the modeler as a stage of its own, with ray's
+  UI suite as its gate.*
+
+## What this is not
+
+- Not the agent pane. The pane's conversation, its tools and its session
+  are untouched, and a suggestion knows nothing the pane was told.
+- Not completion. TAB's popup of names from the live image or the language
+  server stays, and stays the exact answer; a suggestion is a guess.
+- Not an edit to the buffer until TAB. Nothing a suggestion shows can be
+  saved, sent or evaluated.
+
+## Risks
+
+- **The wait.** If G0 shows a second or more whatever the profile, this is
+  a "pause and see" feature under D1's first choice, and G7 is the only
+  way to the other kind.
+- **The allowance.** A request per pause, all day, comes out of the same
+  subscription limits the pane uses. G0 puts a number on it before
+  anything is built on it.
+- **A model that talks.** Claude is a chat model, not a fill-in-the-middle
+  one: it may explain, fence its answer, or repeat the line it was given.
+  The trimming in G4 is where that is paid for, and its failures show as
+  ghosts that are wrong in shape, not only in content.
+- **Several lines in the pane.** The layout is a line a row; G1 may find
+  that opening rows for a ghost is more than the 150 lines guessed.

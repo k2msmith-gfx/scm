@@ -44,6 +44,10 @@ not to reopen.
   each decision rests on, stage by stage, and A5 (the modeler taking this
   pane in place of its own), which is NOT done. If you change what the
   agent does, change `docs/agent.md`.
+- **`docs/suggest-plan.md`** — **PROPOSED, nothing built.** Suggestions as
+  you type in `edit`: dimmed text at the cursor that TAB takes, asked of a
+  second `claude` process beside the agent pane's. G0 (measure the wait) can
+  end it; its decisions D1–D5 are not taken.
 - **`docs/cl-plan.md`** — **PROPOSED, nothing built, and not this
   language.** A subset of Common Lisp in Rust, scoped to "runs most portable
   CL". It lives here because its C0 decisions are decisions about *this*
