@@ -40,10 +40,18 @@
   (when *suggest-source* (apply *suggest-source* op args)))
 
 ; The languages the mode applies in (`%buffer-language`'s names): scm's
-; Scheme, and Common Lisp (G6, 2026-12-02). An answer is shaped to its
-; language's brackets, symbols and indentation (src/suggest.rs, `shape`);
-; a language with no rules there is not one to add here yet.
-(define *suggest-languages* '("scheme" "lisp"))
+; Scheme, Common Lisp (G6, 2026-12-02) and Rust (G6, 2026-12-03). An answer
+; is shaped to its language's brackets, symbols and indentation
+; (src/suggest.rs, `shape`); a language with no rules there is not one to
+; add here yet.
+(define *suggest-languages* '("scheme" "lisp" "rust"))
+
+(define (suggest-languages-said)
+  ; "scheme, lisp and rust".
+  (match (reverse *suggest-languages*)
+    (() "no")
+    ((one) one)
+    ((last . others) (string-append (string-join (reverse others) ", ") " and " last))))
 
 ; ── The mode ───────────────────────────────────────────────────────────────
 (define *suggest-project* #f)    ; (buffer-path . project), the last one worked out
@@ -74,8 +82,8 @@
 
 (define (suggest-mode . on)
   "Suggestions as you type, on or off: with no argument the other of what
-  it is, with one that (#t or #f). While it is on, a pause in a Scheme or
-  Common Lisp buffer asks for what comes next, which shows dimmed at the
+  it is, with one that (#t or #f). While it is on, a pause in a Scheme,
+  Common Lisp or Rust buffer asks for what comes next, which shows dimmed at the
   cursor: TAB takes it (M-right a word of it, M-down a line), C-g or Escape
   drops it, typing what it says keeps the rest, and
   anything else replaces it. Off is off at once — what shows goes, what was
@@ -93,7 +101,7 @@
                 ((not *suggest-source*) "suggestions on — but nothing is there to ask yet (no *suggest-source*)")
                 ((member language *suggest-languages*) "suggestions on — TAB takes one, C-g drops it · C-h s is the help")
                 (else (string-append "suggestions on — but not in a " language
-                                     " buffer: only " (string-join *suggest-languages* ", ") " so far"))))
+                                     " buffer: only " (suggest-languages-said) " so far"))))
     new))
 (bind-key "M-i" 'suggest-mode)
 
@@ -177,11 +185,11 @@
 ; what fits. So an answer is SHAPED before it shows (src/suggest.rs,
 ; `shape`, which has the rules and their tests): its wrapping goes; it
 ; closes no bracket the buffer already closes and leaves none of its own
-; open — one cut short is cut back to whole forms; a blank goes before it
-; where it would run on from a closing bracket; its lines are indented as
-; the editor indents, so the ghost is what `indent-defun` would leave; and
-; in scm's Scheme it is read where it would go, and not shown if the form
-; then cannot be read.
+; open — one cut short is cut back to whole forms (in Rust, to a line that
+; ends a statement); a blank goes before it where it would run on from a
+; closing bracket; its lines are indented as the editor indents, so the
+; ghost is what `indent-defun` would leave; and in scm's Scheme it is read
+; where it would go, and not shown if the form then cannot be read.
 (define (suggest-trim text before after)
   "TEXT, a model's answer to be inserted between BEFORE and AFTER in the
   active buffer, as it is shown: see the note above. \"\" for nothing."
@@ -382,12 +390,31 @@
 (define *suggest-stop-lines* 10)
 (define *suggest-send-before* 6000)        ; characters before the cursor that are sent
 (define *suggest-send-after* 1200)         ; …and after it
-(define *suggest-system*
+(define *suggest-system-head*
   (string-append
     "You complete code in an editor as the user types. The user sends part of a file with the cursor marked <CURSOR/>.\n"
     "Reply with ONLY the text to insert at the cursor: no explanation, no markdown fence, and nothing that is already before the cursor.\n"
-    "Your reply is put into the file exactly as it is: do not wrap it in backticks or quotes, and begin it with a space if the cursor is right after a finished word.\n"
+    "Your reply is put into the file exactly as it is: do not wrap it in backticks or quotes, and begin it with a space if the cursor is right after a finished word.\n"))
+(define *suggest-system*
+  (string-append
+    *suggest-system-head*
     "Complete to the end of the top-level form the cursor is in, closing the brackets it leaves open and none that already follow the cursor, and stop there."))
+; …and the prompt of a language that wants its own, by name. HOW FAR to go
+; is the prompt's last line, and a Lisp's answer is wrong for Rust: a
+; top-level form there is a whole `fn` or an `impl`, where what is wanted
+; is the statement being typed. The price is that a spare process started
+; for a Lisp buffer is no use to a Rust one — it was started with the other
+; prompt — so the first request after moving between the two starts its
+; own, inside the pause or a little past it.
+(define *suggest-systems*
+  (list (cons "rust"
+              (string-append
+                *suggest-system-head*
+                "Complete the statement the cursor is in — or the block it has just opened, if that is a few lines — and stop there: do not go on to the next function. Close the brackets your reply opens, and none that already follow the cursor, on its line or on the lines below it."))))
+(define (suggest-system language)
+  (match (assoc language *suggest-systems*)
+    ((_ . system) system)
+    (_ *suggest-system*)))
 
 ; What a request says of its language, after the file's name: what the
 ; language is, and what the model should hold to in it. Here and not in
@@ -395,7 +422,8 @@
 ; one buffer answers for the next.
 (define *suggest-language-notes*
   '(("scheme" . "This is Scheme in the scm dialect, where :name is a keyword. Use only procedures and keyword arguments that the file shows to exist.")
-    ("lisp" . "This is Common Lisp, for SBCL. Use the standard language, and of anything else only what the file shows to exist.")))
+    ("lisp" . "This is Common Lisp, for SBCL. Use the standard language, and of anything else only what the file shows to exist.")
+    ("rust" . "This is Rust. Use the language and its standard library, and of anything else only what the file shows to exist.")))
 
 (define (suggest-prompt request)
   ; What the model is sent for REQUEST: the file's name and language, the
@@ -430,7 +458,7 @@
                    (append (list "model" *suggest-model*
                                  "delay" (number->string *suggest-delay*)
                                  "stop" (number->string *suggest-stop-lines*)
-                                 "system" *suggest-system*)
+                                 "system" (suggest-system (%alist-ref request :language "")))
                            (if *suggest-bin* (list "bin" *suggest-bin*) '())
                            (append-map (lambda (a) (list "arg" a)) *suggest-model-args*)))
                  (%alist-ref request :key #f))))))
@@ -502,7 +530,7 @@
   (emit "- `" (key "suggest-mode") "` — turn it on or off. Also `M-x suggest-mode`, and the mark at the\n"
         "  right end of the strip where there is one.\n")
   (emit "- Kept **per project** (the file's git checkout). It starts off.\n")
-  (emit "- It applies in " (string-join *suggest-languages* " and ") " buffers that have a file.\n")
+  (emit "- It applies in " (suggest-languages-said) " buffers that have a file.\n")
   (emit "- While it is on, each pause sends the text round the cursor to Anthropic — "
         *suggest-send-before* " characters\n  before it and " *suggest-send-after* " after — on your subscription. Off, nothing is sent.\n\n")
   (emit "## Getting one\n\n")
@@ -521,6 +549,8 @@
   (emit "## What to trust\n\n")
   (emit "- **What you see is what is inserted**: unwrapped, fitted to the brackets already\n"
         "  in the buffer, and indented as the editor indents.\n")
+  (emit "- **Nothing compiles it.** In Scheme the reader reads it before it shows; in Rust\n"
+        "  its brackets and strings are checked, and no more.\n")
   (emit "- **It is a guess.** `TAB`'s completion popup is the exact answer for a name.\n")
   (emit "- **A name nothing defines**: in a Scheme buffer whose sends have somewhere to go,\n"
         "  the echo area names what a suggestion calls that nothing here defines"

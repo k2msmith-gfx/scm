@@ -106,7 +106,12 @@ define-module or use-modules form, a .guile name) is set so when opened."
       (and (string-prefix? "#!" text)
            (let ((nl (or (string-contains text "\n") (string-length text))))
              (string-contains (substring text 0 nl) "guile")))
-      (string-contains text "(define-module ")
-      (string-contains text "(use-modules ")))
+      ; …or holds one of Guile's forms — unless its name is another
+      ; language's: edit's own scm_binding.rs has "(define-module " in a
+      ; string, and opened as Guile for it (found 2026-12-03).
+      (and (not (and path (any (lambda (ext) (string-suffix? ext (string-downcase path)))
+                               '(".rs" ".lisp" ".lsp" ".cl" ".asd"))))
+           (or (string-contains text "(define-module ")
+               (string-contains text "(use-modules ")))))
 
 (add-language-detector! "guile" guile-text?)

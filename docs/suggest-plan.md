@@ -4,9 +4,9 @@
 built"); G2 and G3 BUILT too — the mode, its switch and its keys, and the `claude`
 that answers ("G3 as built"). G4's shaping of an answer is built too ("G4, the shaping, as built").
 **What is left of G4 is measurement and use**: what to send in place of
-the signatures, and Kevin's two days with the log running. G6's Common
-Lisp half is built too ("G6, Common Lisp, as built"), and G5 ("G5 as
-built"); Rust is not.**
+the signatures, and Kevin's two days with the log running. G6 is built,
+both halves ("G6, Common Lisp, as built"; "G6, Rust, as built"), and G5
+("G5 as built").**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -867,6 +867,106 @@ was concluded, for whoever picks it up:
 The order that was sketched: Kevin's use of what there is; G7 with a
 model as it comes, measured; the names in reach; the terms; one fine-tune
 by hand, measured, before any loop is automated.
+
+## G6, Rust, as built (2026-12-03)
+
+Kevin: "do rust support for code suggestor". `"rust"` is in
+`*suggest-languages*`, and what it took is `shape_rust` in
+`edit/src/suggest.rs`, a prompt of Rust's own, and `pieces` in
+`edit/src/language/rust.rs` (the lexer's tokens by byte offset).
+
+**The rules are the Lisps' in what they are for, and count differently**,
+because a Rust buffer is not one form at a time:
+
+- **The buffer's closers are counted over the whole text, not the
+  cursor's line.** Bracket pairing puts a block's `}` LINES below the
+  cursor, which in Lisp is the rare case and in Rust the ordinary one. An
+  answer may close what is open at the cursor less what the text below
+  closes; at the first closer past that it ends. Where it closes
+  everything that was open — the item is done — it ends with that line
+  (`];` keeps its `;`).
+- **One cut short is cut back to a LINE that ends a statement** — a `;`,
+  a `,`, a block's `}` — with everything it opened closed. Cut at the
+  bracket, as a Lisp answer is, it would end `if x`. Nothing is closed
+  for it, and one that is all inside a block it never closes shows
+  nothing.
+- **The answer is read where it would go**: the lexer reads the text
+  before the cursor and the answer together, so after `// the first (`
+  the answer's first line is a comment's and its `)` is no bracket. (The
+  Lisps' scanner reads the answer alone; a `;` comment there has the same
+  gap, unfixed.)
+- **One blank is owed**: before a `{` that would touch a name, a `)` or a
+  `>`. Nothing else — `v` and `.len()` are meant to touch.
+- **The indentation is `Language::indent`**, rustfmt's block style
+  (`rust.rs`), as Enter's is.
+- **Nothing reads it.** The compiler is not in the editor, and
+  rust-analyzer is not asked: brackets, strings and comments are what is
+  checked. Nor is a name judged — E8 is Scheme's.
+
+**The prompt is Rust's own** (`*suggest-systems*`, by language; the
+Lisps' `*suggest-system*` is as it was, to the byte). Its last line says
+how far to go, and "to the end of the top-level form" is a whole `fn`
+here: Rust's says the statement, or the block just opened if it is short.
+This goes back on part of what the Lisp half decided — a system prompt is
+a process's, so a spare started for a Lisp buffer is ended and another
+started at the first request after moving to a Rust one. That is one
+start-up, mostly inside the pause, each time the two are moved between.
+The language's note in the request is there as before.
+
+**Nothing is sent in place of signatures.** The stage said a language
+server's hover; G0 found the signatures of what is already written change
+nothing, and nothing has measured otherwise since.
+
+**Measured through the editor, against the real `claude`**, as the Lisp
+half was: twenty cursors, one each in twenty of Kevin's files (`ray/src`,
+`scm/edit/src`, `scm/scm/src`), cut by a seeded script, the standalone in
+film mode, `(suggest-ask)` at each, the ghost taken with TAB. Eight at a
+line's end with the blocks' closers on the lines below (as pairing leaves
+them), six at a line's end with nothing of the item below, six after
+`let … = `. "Parses" is `rustfmt` taking the file with the suggestion in
+it. One run; a count is good to a few.
+
+| | of 20 |
+|---|---|
+| a suggestion showed | 20 |
+| the file parses with it taken | 15 outright; 4 more once the blocks the cursor was in are closed (all four among the six cut with nothing below, where they are open before the answer too); 1 does not |
+| its first line was the file's | 7 |
+| shown as it came | 11 |
+| shaping cut it | 7 — closers the buffer had (5), an answer stopped for length and cut back to a statement's end (2) |
+| shaping changed its indentation alone | 2 |
+| it ran to the ten-line stop | 5 |
+| wrapped in backticks or a fence | 0 |
+| the answer's time | 1.6 s in the middle, 2.5 s at worst |
+
+- **The one that does not parse is the model's, and shaping made it
+  short, not right**: at `link_construction(…, |ks| {` it answered with
+  the next function's arguments (`reverse, name, material, "sweep")?;`),
+  the same in both runs. Its `)` was cut and the rest shown. Nothing
+  short of a parser would tell that from `, c)` after an argument.
+- **"At most 5 lines" is obeyed less than in Lisp**: five of twenty ran
+  to the stop, and "stop there" did not stop four from writing on past
+  the block. The cutting is what makes those usable; a firmer prompt was
+  not tried.
+- **The indenter was taught something by this.** In the first run it
+  moved a method chain inside a call's brackets out of line where the
+  model had it right. `Rust::indent` now steps such a chain in
+  (`rust_corpus`: TAB keeps 99.5% of ray's 52,606 lines, from 99.3%, and
+  99.7% of edit's, from 99.4%). Of the two re-indented in the second run
+  one was put right (the model's lines were four columns out) and one
+  wrong: the line after a macro's `$( … )*` is stepped in as if the `*`
+  carried an expression on. Not fixed.
+- **A `.rs` file that mentions a Guile form opened as Guile**
+  (`scm_binding.rs`, cursor 15 of the first run, where nothing was asked):
+  `guile-text?` now leaves a file named for another language alone.
+
+Not done: anything from rust-analyzer; a name nothing defines; `;` or `,`
+after the cursor still counts as "text follows" and nothing is asked.
+
+**Run:** `cargo test` 786 passed, 0 failed (two new — Rust's shaping, the
+lexer's pieces — and the shell test asks in a `.rs` buffer); `cargo
+clippy --all-targets` clean. **Not run:** the other gates (nothing
+outside `edit/` changed). **Not tried:** a real window, and a day's use —
+the stage's own exit criterion, "a day in `edit/src`", is Kevin's.
 
 ## Decisions for Kevin
 

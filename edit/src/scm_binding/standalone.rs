@@ -529,7 +529,7 @@ mod tests {
         let dir = dir.to_string_lossy().replace('\\', "/");
         let file = format!("{dir}/a.scm");
         std::fs::write(&file, "(define (f x)\n(g x))\n").unwrap();
-        std::fs::write(format!("{dir}/m.rs"), "fn main() {}\n").unwrap();
+std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         std::fs::write(format!("{dir}/l.lisp"), "(defun f (x)\n  (g x))\n").unwrap();
         crate::editorpane::set_vi(false);
         app::resize(900, 600, 1.0);
@@ -651,11 +651,31 @@ mod tests {
         assert_eq!(n(&mut s, "(%text (%editor-vi-mode 1))"), "\"NORMAL\"");
         crate::editorpane::set_vi(false);
         // Not asked: a buffer in a language the mode does not apply in.
-        s.call(&format!("(open-path \"{dir}/m.rs\")"));
+        s.call("(guile-mode)");
         let so_far = n(&mut s, "(length asked)");
-        s.call("(%editor-act 1 \"buffer-end\")");
+        end_of_first_line(&mut s);
         s.text("x");
-        assert_eq!(n(&mut s, "(length asked)"), so_far, "a Rust buffer");
+        assert_eq!(n(&mut s, "(length asked)"), so_far, "a Guile buffer");
+        s.call("(scheme-mode)");
+        assert_eq!(n(&mut s, "(suggest-language)"), "\"scheme\"");
+        // (A Rust file that only MENTIONS a Guile form is not Guile.)
+        assert_eq!(n(&mut s, "(list (and (guile-text? \"a.scm\" \"(use-modules (m))\") #t) (guile-text? \"a.rs\" \"// (use-modules (m))\"))"), "(#t #f)");
+        // …and asked in Rust, which it does (G6), with Rust's own prompt
+        // for how far to go: what is shown is shaped as Rust is — here,
+        // without the brace the buffer has a line below.
+        s.call(&format!("(open-path \"{dir}/m.rs\")"));
+        s.call("(set! answer \"\\n  let x = 1;\\nprintln!(\\\"{x}\\\");\\n}\")");
+        s.call("(begin (%editor-goto-line 1 0) (%editor-act 1 \"end\"))");
+        s.text(" ");
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), so_far.parse::<u32>().unwrap() + 1, "a Rust buffer");
+        assert_eq!(n(&mut s, "(cdr (assq :language (car asked)))"), "\"rust\"");
+        assert!(n(&mut s, "(suggest-prompt (car asked))").contains("m.rs (rust)\\nThis is Rust."), "{}", n(&mut s, "(suggest-prompt (car asked))"));
+        assert!(n(&mut s, "(suggest-system \"rust\")").contains("Complete the statement the cursor is in"));
+        assert_eq!(n(&mut s, "(equal? (suggest-system \"lisp\") *suggest-system*)"), "#t", "the Lisps' prompt is as it was");
+        assert_eq!(ghost(&mut s), "\"\\n    let x = 1;\\n    println!(\\\"{x}\\\");\"");
+        s.key("C-g");
+        s.call("(set! answer \"zz\")");
+        let so_far = n(&mut s, "(length asked)");
         // …and asked in Common Lisp, which it does (G6): the request says
         // which language, and the prompt what to hold to in it.
         s.call(&format!("(open-path \"{dir}/l.lisp\")"));
@@ -820,7 +840,7 @@ mod tests {
     fn the_suggestions_help_page_says_the_keys_and_settings_as_they_are() {
         let mut s = Session::boot(None, &[]).expect("boots");
         let page = s.eval_to_string("(suggest-help-markdown)").unwrap();
-        for said in ["`M-i`", "`M-right`", "`M-down`", "`TAB`", "C-g", "suggest-status", "*suggest-delay*", "(now `300`)", "(now `:note`)", "scheme and lisp", "0.3 s after the last key", "claude-sonnet-4-6"] {
+        for said in ["`M-i`", "`M-right`", "`M-down`", "`TAB`", "C-g", "suggest-status", "*suggest-delay*", "(now `300`)", "(now `:note`)", "scheme, lisp and rust", "0.3 s after the last key", "claude-sonnet-4-6"] {
             assert!(page.contains(said), "{said} is not on the page:\n{page}");
         }
         // A setting changed, a key moved: the page follows.

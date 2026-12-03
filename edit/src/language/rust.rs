@@ -138,12 +138,13 @@ impl Language for Rust {
         };
         // An expression carried on: the line before stopped mid-statement,
         // in a block or at the top level (an argument list's items end in
-        // commas, and step in once only).
+        // commas, and step in once only) — or anywhere, where this line
+        // goes on with a `.method()`: a chain inside a call's brackets.
         let carried = !closer
             && !rest.starts_with('{')
             && !rest.starts_with("where")
             && !rest.starts_with("else")
-            && matches!(inner, None | Some(b'{'))
+            && (matches!(inner, None | Some(b'{')) || (rest.starts_with('.') && !rest.starts_with("..")))
             && prev.is_some_and(|p| match p.kind {
                 Kind::Punct(b';' | b',') | Kind::Open => false,
                 Kind::Close if is_brace(lines, p) => false,
@@ -875,6 +876,50 @@ pub fn complete(lines: &[&str]) -> bool {
     depth <= 0 && !toks.last().is_some_and(|t| unclosed(lines, t))
 }
 
+/// What a piece of text is to something fitting a suggestion to it
+/// ([`crate::suggest::shape`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Piece {
+    Open,
+    Close,
+    /// A `;` or a `,`: where a statement, a field or an arm ends.
+    End,
+    /// A string or a character: code, and no bracket in it is one.
+    Str,
+    Comment,
+    Other,
+}
+
+/// `text` as its pieces, each from and to a byte offset, in order — and
+/// where a string or a `/*` comment starts that never ends.
+pub(crate) fn pieces(text: &str) -> (Vec<(usize, usize, Piece)>, Option<usize>) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    for l in &lines {
+        starts.push(at);
+        at += l.len() + 1;
+    }
+    let toks = tokens(&lines);
+    let offset = |(l, b): (usize, usize)| starts[l] + b;
+    let unended = toks.last().filter(|t| unclosed(&lines, t)).map(|t| offset(t.start));
+    let found = toks
+        .iter()
+        .map(|t| {
+            let piece = match t.kind {
+                Kind::Open => Piece::Open,
+                Kind::Close => Piece::Close,
+                Kind::Punct(b';' | b',') => Piece::End,
+                Kind::Str | Kind::Char => Piece::Str,
+                Kind::Comment => Piece::Comment,
+                _ => Piece::Other,
+            };
+            (offset(t.start), offset(t.end), piece)
+        })
+        .collect();
+    (found, unended)
+}
+
 /// The name `text` defines when it is one item — `fn area`, `struct P`,
 /// `let x` — so a send that prints nothing can still say what it did.
 pub fn defined_name(lines: &[&str]) -> Option<String> {
@@ -1160,6 +1205,13 @@ mod tests {
         assert_eq!(reindent("fn f() -> bool {\n    with(|l| {\n        l.x\n    })\n    .unwrap_or(false)", 4), 4);
         assert_eq!(reindent("fn f() {\n    let Some(x) = y.long_call()\n    else {", 2), 4);
         // A where clause.
+        // A chain inside a call's brackets steps in too, and comes back
+        // level with a closing `})` there as anywhere.
+        let boxed = "fn f() {\n    let c = Box::new(\n        Form::new(1)\n            .named(2)\n            .map(|x| {\n                x\n            })\n            .done(),\n    );";
+        for line in 2..=8 {
+            assert_eq!(reindent(boxed, line), leading(boxed.split('\n').nth(line).unwrap()), "line {line}");
+        }
+        assert_eq!(reindent("fn f() {\n    g(\n        a,\n        ..b", 3), 8, "a range is not a method");
         assert_eq!(reindent("fn f<T>(t: T)\nwhere\n    T: Clone,\n{", 3), 0);
         assert_eq!(reindent("fn f<T>(t: T)\nwhere\n    T: Clone,\n{", 2), 4);
     }
@@ -1192,6 +1244,19 @@ mod tests {
         assert_eq!(head("fn main() { let x = 1"), None);
         assert_eq!(head("if (a"), None);
         assert_eq!(head("Self::new(").as_deref(), Some("Self::new"));
+    }
+
+    #[test]
+    fn a_text_in_pieces_by_offset() {
+        let (found, unended) = pieces("f(a); // )\nlet s = \"}\n\";\n'x' /* {");
+        let of = |p: Piece| found.iter().filter(|f| f.2 == p).map(|f| (f.0, f.1)).collect::<Vec<_>>();
+        assert_eq!((of(Piece::Open), of(Piece::Close)), (vec![(1, 2)], vec![(3, 4)]), "none from a comment, a string or a character");
+        assert_eq!(of(Piece::End), [(4, 5), (23, 24)]);
+        assert_eq!(of(Piece::Str), [(19, 23), (25, 28)], "a string over two lines, and a character");
+        assert_eq!(of(Piece::Comment), [(6, 10), (29, 33)]);
+        assert_eq!(unended, Some(29), "the comment never ends");
+        assert_eq!(pieces("let s = \"open").1, Some(8));
+        assert_eq!(pieces("let s = \"shut\";").1, None);
     }
 
     #[test]

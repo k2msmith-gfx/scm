@@ -259,7 +259,7 @@ In `~/.config/edit/init.scm`:
 ## Suggestions as you type
 
 Apart from the pane, and off until you turn it on: while you type in a
-Scheme or Common Lisp buffer the editor can ask Claude what comes next and show the
+Scheme, Common Lisp or Rust buffer the editor can ask Claude what comes next and show the
 answer dimmed at the cursor — a suggestion, which is not in the buffer
 until you take it. It is the same login and a different `claude`: it knows
 nothing the pane was told, has no tools, and cannot touch a file. How it
@@ -300,9 +300,18 @@ and fences a model wraps code in are taken off; closing brackets the
 buffer already has are cut; an answer that stops in the middle of a form
 is cut back to whole forms, and nothing is closed for it; its lines are
 indented as the editor indents — Scheme's way in Scheme, Common Lisp's in
-Common Lisp; and in Scheme scm's reader reads the result where it would
-go (nothing reads Common Lisp: its brackets, strings and `|symbols|` are
-what is checked). One that cannot be made to fit is not shown at all.
+Common Lisp, rustfmt's block style in Rust; and in Scheme scm's reader
+reads the result where it would go (nothing reads Common Lisp or Rust:
+their brackets, strings and comments are what is checked, and nothing
+compiles a Rust suggestion). One that cannot be made to fit is not shown
+at all.
+
+**In Rust** the closing brackets counted are the whole file's — a block's
+`}` is usually lines below the cursor — and an answer that stops in the
+middle is cut back to the last line that ends a statement. It is asked
+for the statement being typed, not the rest of the function, by a prompt
+of its own (`*suggest-systems*`); moving between a Rust buffer and a Lisp
+one starts a fresh `claude` for the first suggestion there.
 
 **A name nothing defines.** In a Scheme buffer whose sends have an image
 to go to, a suggestion is judged as the buffer's own warnings would judge
@@ -320,9 +329,10 @@ such a suggestion) or `:show` (say nothing).
 | `*suggest-stop-lines*` | where an answer that runs on anyway is stopped (10; 0 for never) |
 | `*suggest-send-before*`, `*suggest-send-after*` | how much text is sent either side of the cursor |
 | `*suggest-undefined*` | what is done with one that calls a name nothing defines: `:note`, `:drop` or `:show` |
-| `*suggest-languages*` | where it applies (`("scheme" "lisp")`) |
+| `*suggest-languages*` | where it applies (`("scheme" "lisp" "rust")`) |
 | `*suggest-language-notes*` | what a request says of each language |
 | `*suggest-system*` | the prompt |
+| `*suggest-systems*` | the prompt of a language that has its own (Rust), by name |
 | `*suggest-bin*` | a `claude` by path |
 | `*suggest-file*`, `*suggest-log-file*` | where the two files below are |
 

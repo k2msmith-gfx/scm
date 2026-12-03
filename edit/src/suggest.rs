@@ -467,7 +467,8 @@ fn unwrapped(text: &str) -> String {
 /// What to show of TEXT, a model's answer to be inserted between BEFORE
 /// and AFTER in a buffer of language LANG — or "" for nothing.
 ///
-/// In any language, its wrapping goes ([`unwrapped`]). In a Lisp:
+/// In any language, its wrapping goes ([`unwrapped`]). Rust's rules are
+/// [`shape_rust`]'s. In a Lisp:
 ///
 /// - **It closes no bracket the buffer already closes.** It may close what
 ///   the form at the cursor leaves open, less the closers that follow the
@@ -486,8 +487,10 @@ fn unwrapped(text: &str) -> String {
 ///   did ([`indented`]).
 pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &str, after: &str) -> String {
     let mut text = unwrapped(text);
-    if !matches!(lang.name(), "scheme" | "guile" | "lisp") {
-        return if text.trim().is_empty() { String::new() } else { text };
+    match lang.name() {
+        "scheme" | "guile" | "lisp" => {}
+        "rust" => return shape_rust(lang, before, text, after),
+        _ => return if text.trim().is_empty() { String::new() } else { text },
     }
     let lisp = lang.name() == "lisp";
     let (form_before, _) = around(before, after);
@@ -549,6 +552,125 @@ pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &
     indented(lang, before, &text, after)
 }
 
+/// What to show of TEXT, an answer unwrapped, in a Rust buffer (G6). The
+/// rules are the Lisps' in what they are for and not in what they count,
+/// because a Rust buffer is not one form at a time:
+///
+/// - **It closes no bracket the buffer already closes** — and the buffer's
+///   closer is a `}` LINES below the cursor, not beside it, so what is
+///   counted is the whole text either side: what is open at the cursor,
+///   less the closers below that close it. At the first closer past that
+///   it ends; and where it closes everything that was open — the item is
+///   done — it ends with that line.
+/// - **It leaves nothing of its own open.** One cut short is cut back to
+///   the last LINE that ends a statement (a `;`, a `,`, a block's `}`)
+///   with every bracket it opened closed: cut at the bracket, as a Lisp
+///   is, it would end `if x`. Nothing is closed for it.
+/// - **A blank is put before a `{`** that would touch a name, a `)` or a
+///   `>`. Nothing else is owed one: `x` and `.len()` are meant to touch.
+/// - **Its lines are indented as the editor indents** ([`indented`]).
+///
+/// Nothing reads the result: the compiler is not in the editor.
+fn shape_rust(lang: &'static dyn crate::language::Language, before: &str, mut text: String, after: &str) -> String {
+    use crate::language::rust::{Piece, pieces};
+    let at = before.len();
+    // The answer's pieces, read where it would go: after a `//` its first
+    // line is a comment's, and no bracket in it is one.
+    let read = |text: &str| {
+        let (found, unended) = pieces(&format!("{before}{text}"));
+        let from = found.partition_point(|f| f.1 <= at);
+        let open = found[..from].iter().fold(0usize, |open, f| match f.2 {
+            Piece::Open => open + 1,
+            Piece::Close => open.saturating_sub(1),
+            _ => open,
+        });
+        (found[from..].to_vec(), unended, open)
+    };
+    // The closers after the cursor that close what is open before it.
+    let closes_after = {
+        let mut deep = 0usize;
+        pieces(after).0.iter().filter(|f| match f.2 {
+            Piece::Open => { deep += 1; false }
+            Piece::Close if deep > 0 => { deep -= 1; false }
+            Piece::Close => true,
+            _ => false,
+        }).count()
+    };
+    let (found, _, open) = read(&text);
+    let may_close = open.saturating_sub(closes_after);
+    let (mut own, mut closed) = (0usize, 0usize);
+    for &(start, _, piece) in found.iter().filter(|f| f.0 >= at) {
+        match piece {
+            Piece::Open => own += 1,
+            Piece::Close if own > 0 => own -= 1,
+            Piece::Close if closed < may_close => {
+                closed += 1;
+                // Everything that was open is closed, by the answer itself:
+                // the item is done, and with the rest of its line (`];`)
+                // so is the answer.
+                if closed == open {
+                    let line = text[start - at..].find('\n').map_or(text.len(), |n| start - at + n);
+                    text.truncate(line);
+                    break;
+                }
+            }
+            Piece::Close => {
+                text.truncate(start - at);
+                break;
+            }
+            _ => {}
+        }
+    }
+    // What it opened and did not close, it does not get to start — nor to
+    // leave open a string or a comment, its own or the buffer's.
+    let (found, unended, _) = read(&text);
+    let mut opened: Vec<usize> = Vec::new();
+    for &(start, _, piece) in found.iter().filter(|f| f.0 >= at) {
+        match piece {
+            Piece::Open => opened.push(start - at),
+            Piece::Close => {
+                opened.pop();
+            }
+            _ => {}
+        }
+    }
+    if let Some(cut) = opened.first().copied().into_iter().chain(unended.map(|u| u.saturating_sub(at))).min() {
+        // Back to the last line before that which ends a statement, outside
+        // every bracket and string of the answer's.
+        let whole = text[..cut].rmatch_indices('\n').map(|(n, _)| n).find(|&n| {
+            let (mut deep, mut last) = (0usize, None);
+            for &(start, end, piece) in found.iter().take_while(|f| f.0 < at + n) {
+                if end > at + n {
+                    return false;
+                }
+                match piece {
+                    Piece::Open if start >= at => deep += 1,
+                    Piece::Close if start >= at => deep = deep.saturating_sub(1),
+                    _ => {}
+                }
+                if piece != Piece::Comment && start >= at {
+                    last = Some((start - at, piece));
+                }
+            }
+            deep == 0 && last.is_some_and(|(start, piece)| piece == Piece::End || (piece == Piece::Close && text.as_bytes()[start] == b'}'))
+        });
+        text.truncate(whole.unwrap_or(0));
+    }
+    let kept = text.trim_end_matches([' ', '\t', '\n']).len();
+    text.truncate(kept);
+    if text.trim().is_empty() {
+        return String::new();
+    }
+    // (In a string or a comment the cursor is in, a `{` is text.)
+    let in_code = found.first().is_none_or(|f| f.0 >= at || !matches!(f.2, Piece::Str | Piece::Comment));
+    if let (Some(last), true) = (before.chars().next_back(), in_code && text.starts_with('{'))
+        && (last.is_alphanumeric() || matches!(last, '_' | ')' | '>'))
+    {
+        text.insert(0, ' ');
+    }
+    indented(lang, before, &text, after)
+}
+
 /// TEXT with each line after its first indented as LANG's indenter would
 /// indent it in place — what Enter and `indent-defun` use — so the ghost is
 /// what the buffer would hold after one. A line that starts inside a
@@ -561,12 +683,12 @@ fn indented(lang: &'static dyn crate::language::Language, before: &str, text: &s
         return text.to_string();
     }
     let whole = format!("{before}{text}{after}");
-    let in_text = if lang.name() == "lisp" {
-        crate::sexp::Sexps::with_tokens(&whole, crate::language::lisp::tokens(&whole))
-    } else {
-        crate::sexp::Sexps::new(&whole)
-    }
-    .lines_in_text();
+    // (Rust's indenter says of itself which lines are a string's.)
+    let in_text = match lang.name() {
+        "lisp" => crate::sexp::Sexps::with_tokens(&whole, crate::language::lisp::tokens(&whole)).lines_in_text(),
+        "rust" => Vec::new(),
+        _ => crate::sexp::Sexps::new(&whole).lines_in_text(),
+    };
     let mut lines: Vec<String> = whole.split('\n').map(str::to_string).collect();
     for l in first + 1..=first + more {
         if in_text.contains(&l) || lines[l].trim().is_empty() {
@@ -848,6 +970,48 @@ mod tests {
         assert_eq!(lisp("(defun f ()\n  ", "(g 1)\n  (h '|never ends", ")"), "(g 1)");
         // The wrapping goes, as anywhere.
         assert_eq!(lisp("(defun sq (x)\n  ", "```lisp\n(* x x))\n```", ""), "(* x x))");
+    }
+
+    /// Rust (G6): the closers counted are the whole buffer's, one cut
+    /// short goes back to a statement's end, and the indentation is
+    /// rustfmt's block style.
+    #[test]
+    fn rust_is_shaped_as_rust() {
+        let rust = |before: &str, text: &str, after: &str| shape(&crate::language::RUST, before, text, after);
+        // The body's closer is a line below the cursor — bracket pairing
+        // put it there — and the answer's own is one too many.
+        assert_eq!(rust("fn area(w: f64, h: f64) -> f64 {\n    ", "w * h\n}", "\n}\n"), "w * h");
+        assert_eq!(rust("fn f() {\n    if a {\n        ", "b();\n    } else {\n        c();\n    }\n}", "\n    }\n}\n"), "b();");
+        // With nothing closing it below, it may close it — and what it
+        // wrote after is another item nobody asked for. A later item's own
+        // brackets are not this one's closers.
+        assert_eq!(rust("fn sq(x: i32) -> i32 {", "\n    x * x\n}\n\nfn cube(x: i32) -> i32 {\n    x * x * x\n}", "\n\nfn main() {\n    sq(2);\n}\n"), "\n    x * x\n}");
+        assert_eq!(rust("const N: [u8; 3] = [", "1, 2, 3];\nconst M: u8 = 1;", ""), "1, 2, 3];", "the rest of the closing line is the item's");
+        assert_eq!(rust("fn f() {\n    g(", "a, b);\n    h();\n}", ")\n}\n"), "a, b", "closers beside the cursor count as ever");
+        // Cut short: back to the last line that ends a statement, and
+        // nothing where there is none.
+        let body = "fn f(v: &[i32]) {\n    ";
+        assert_eq!(rust(body, "let n = v.len();\n    for x in v {\n        g(x);\n        h(", "\n}\n"), "let n = v.len();");
+        assert_eq!(rust(body, "let n = v.len();\n    let s = v\n        .iter()\n        .map(|x| {", "\n}\n"), "let n = v.len();", "not in the middle of a chain");
+        assert_eq!(rust(body, "let a = 1;\n    if a > 0 {\n        g(a);\n    }\n    let s = \"never ends", "\n}\n"), "let a = 1;\n    if a > 0 {\n        g(a);\n    }");
+        assert_eq!(rust(body, "for x in v {\n        g(x);", "\n}\n"), "", "all of it inside a block it never closes");
+        assert_eq!(rust("fn f() {\n    let s = \"", "never ends", "\n}\n"), "", "a string of the buffer's left open");
+        // Brackets in a string, a character, a lifetime's line and a comment
+        // are not brackets — a comment the cursor is in among them.
+        assert_eq!(rust(body, "let s = \"}}\"; let c = '}'; // }\n    g::<'_>(s, c);", "\n}\n"), "let s = \"}}\"; let c = '}'; // }\n    g::<'_>(s, c);");
+        assert_eq!(rust("fn f() {\n    // the first (", "of two)\n    g();", "\n}\n"), "of two)\n    g();");
+        // Indented as the editor indents, whatever the model gave.
+        let shown = rust("fn f(v: &[i32]) -> i32 {", "\nlet mut n = 0;\n  for x in v {\n  n += x;\n            }\nn\n}", "");
+        assert_eq!(shown, "\n    let mut n = 0;\n    for x in v {\n        n += x;\n    }\n    n\n}");
+        assert_eq!(rust(body, "let s = \"one\n  two\";\n  g(s);", "\n}\n"), "let s = \"one\n  two\";\n    g(s);", "a string's own lines are the text's");
+        // A blank before a block's brace, and nowhere else.
+        assert_eq!(rust("impl Shape for Square", "{\n    fn sides(&self) -> u8 {\n        4\n    }\n}", ""), " {\n    fn sides(&self) -> u8 {\n        4\n    }\n}");
+        assert_eq!(rust("fn f() -> Vec<u8>", "{ Vec::new() }", ""), " { Vec::new() }");
+        assert_eq!(rust("use std::collections::", "{HashMap, HashSet};", ""), "{HashMap, HashSet};");
+        assert_eq!(rust("fn f() {\n    let n = v", ".len();", "\n}\n"), ".len();");
+        assert_eq!(rust("fn f() {\n    println!(\"n", "{}\", n);", "\n}\n"), "{}\", n);", "in a string a brace is text");
+        // The wrapping goes, as anywhere.
+        assert_eq!(rust("fn sq(x: i32) -> i32 {\n    ", "```rust\nx * x\n```", "\n}\n"), "x * x");
     }
 
     /// The ghost's lines are indented as the editor would indent them,
