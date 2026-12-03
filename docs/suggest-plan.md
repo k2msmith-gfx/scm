@@ -1041,6 +1041,24 @@ form is whole; the setting off; a blank among the closers); `cargo clippy
 --all-targets` clean. Against the real `claude`, Kevin's steps in
 `*scratch*`: TAB, Return, `x` left `(define (add-one n)\n  (+ n 1))\nx`.
 
+### A panic met on the way: typing over a selection in an empty buffer (2026-12-03)
+
+Not the suggester's, and found while Kevin tried it in a fresh
+`*scratch*`: "when editor exits I get these panic messages" — the panic
+WAS the exit. A buffer never given text has no lines; a double-click or a
+drag in it leaves a selection; the next character typed in vi's insert
+mode has cosmic-text delete that selection by indexing the lines
+(`editor.rs:258`, through `vi_feed`). His backtrace named the path, and
+then it was repeated in film mode (`i`, a drag, a character; `V` `c`).
+It is the third of its kind (Copy, 2026-11-13; an insert, 2026-11-17),
+each guarded where it was met. Now `editorpane::act` gives a buffer with
+no lines its one empty line before anything is done to it, so no act
+meets one.
+
+**Run:** `cargo test` 787 passed (one new, which fails with the guard
+taken out); `cargo clippy --all-targets` clean; the film-mode steps that
+panicked no longer do.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree

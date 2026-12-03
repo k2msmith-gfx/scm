@@ -2470,8 +2470,18 @@ pub fn act(id: u32, kind: &str, arg: Option<&str>, x: f64, y: f64) -> Option<Str
     // knows nothing of, and the text may have been drawn raised to show
     // them: a press is moved to the text that was drawn under it, and one
     // on the opened rows goes to the cursor's row.
-    let lifted = with_pane(id, |_, pane, _| {
+    let lifted = with_pane(id, |_, pane, family| {
         pane.acts += 1;
+        // A buffer never given text has NO lines (`selection_text`), and
+        // cosmic-text deletes a selection by indexing them: a double-click
+        // or a drag in a fresh buffer leaves a selection, and the next
+        // character typed in vi's insert mode took the whole program down
+        // (Kevin, 2026-12-03; the third of its kind). So no act meets such
+        // a buffer: it is given its one empty line, which is the same text.
+        if pane.editor.with_buffer(|b| b.lines.is_empty()) {
+            let attrs = AttrsList::new(&Attrs::new().family(Family::Name(family)));
+            pane.editor.with_buffer_mut(|b| b.lines.push(cosmic_text::BufferLine::new("", cosmic_text::LineEnding::None, attrs, Shaping::Advanced)));
+        }
         pane.ghost.take()
     });
     let y = match lifted.and_then(|g| g.rows) {
@@ -5637,6 +5647,35 @@ mod tests {
     /// A ghost is shown and is not in the buffer: the text, the modified
     /// flag and undo do not know of it, and whatever moves the cursor ends
     /// it (docs/suggest-plan.md, G1).
+    /// A buffer never given text has no lines, and a selection in one — a
+    /// double-click leaves it — was deleted by indexing them when the next
+    /// character was typed: the program went down (Kevin, 2026-12-03).
+    #[test]
+    fn typing_over_a_selection_in_a_buffer_never_given_text() {
+        for (id, vi) in [(981, true), (982, false)] {
+            set_vi(vi);
+            if vi {
+                act(id, "insert", Some("i"), 0.0, 0.0);
+            }
+            with_pane(id, |_, pane, _| {
+                assert!(pane.editor.with_buffer(|b| b.lines.is_empty()) || vi, "the buffer starts with no lines");
+                pane.editor.with_buffer_mut(|b| b.lines.clear());
+                pane.editor.set_selection(Selection::Normal(Cursor::new(0, 0)));
+            });
+            act(id, "insert", Some("x"), 0.0, 0.0);
+            assert_eq!(text(id), "x", "vi {vi}");
+            // …and with a line-wise one, cut.
+            with_pane(id, |_, pane, _| {
+                pane.editor.with_buffer_mut(|b| b.lines.clear());
+                pane.editor.set_selection(Selection::Line(Cursor::new(0, 0)));
+            });
+            act(id, "cut", None, 0.0, 0.0);
+            act(id, "backspace", None, 0.0, 0.0);
+            assert_eq!(text(id), "", "vi {vi}");
+        }
+        set_vi(false);
+    }
+
     #[test]
     fn a_ghost_is_not_in_the_buffer_and_goes_when_the_cursor_does() {
         set_vi(false);
