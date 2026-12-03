@@ -88,8 +88,8 @@
   drops it, typing what it says keeps the rest, and
   anything else replaces it. Off is off at once — what shows goes, what was
   asked is dropped, and nothing more is sent. The choice is kept per
-  project and starts off. M-i, M-x suggest-mode, and the mark at the right
-  of the strip. Returns the new state."
+  project and starts off. M-i, M-x suggest-mode, and the button at the right
+  of the strip, which says which it is. Returns the new state."
   (let ((new (if (null? on) (not (suggest-on?)) (and (car on) #t)))
         (language (suggest-language)))
     (*suggest-state-set!* (suggest-project) new)
@@ -536,8 +536,8 @@
   (emit "Here and now: **" (if (suggest-on?) "on" "off") "** in this project · model `" *suggest-model* "`"
         (if *suggest-source* "" " · **nothing is set to answer** (no `*suggest-source*`)") "\n\n")
   (emit "## On and off\n\n")
-  (emit "- `" (key "suggest-mode") "` — turn it on or off. Also `M-x suggest-mode`, and the mark at the\n"
-        "  right end of the strip where there is one.\n")
+  (emit "- `" (key "suggest-mode") "` — turn it on or off. Also `M-x suggest-mode`, and the button at the\n"
+        "  right end of the strip where there is one: it reads \"suggest on\" or \"suggest off\".\n")
   (emit "- Kept **per project** (the file's git checkout). It starts off.\n")
   (emit "- It applies in " (suggest-languages-said) " buffers that have a file,\n  and in `*scratch*`.\n")
   (emit "- While it is on, each pause sends the text round the cursor to Anthropic — "

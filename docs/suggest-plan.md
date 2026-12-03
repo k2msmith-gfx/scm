@@ -1003,6 +1003,23 @@ clippy --all-targets` clean. Against the real `claude`: `(define
 (sum-squares xs)`, Enter — the body showed on the new line and TAB took
 it whole.
 
+### The mark is a button that says so (2026-12-03)
+
+Kevin asked for "a toggle button (at bottom of editor) … near agent
+panel" — which G2's mark was, a fifth 15-pixel icon beside the agent's,
+dim when off, and he had not seen it — then: "make the suggest toggle
+button more obvious". It is now a button after the icons, a little apart
+and a little taller, with its state in words: "suggest on" filled in the
+accent, "suggest off" outlined. As wide either way, so nothing beside it
+moves when it is pressed. A click, its tip and `%film-icon "suggest"` are
+as they were (`app.rs`, `draw_icons`).
+
+**Run:** `cargo test` 786 passed; `cargo clippy --all-targets` clean.
+Once, in a run before, `suggest::tests::an_answer_that_runs_on_is_stopped_at_its_lines`
+took 1.57 s against its 1.5 with every test running at once; it passed in
+the two runs after. **Looked at:** film-mode stills, on and off, at scales 1 and 2. **Not
+tried:** a real click in a window; a light theme.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree

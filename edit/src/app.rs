@@ -553,6 +553,12 @@ pub fn hovered_icon() -> Option<Icon> {
 /// shown, dim otherwise. The file tree is a folder; the REPL a λ; the
 /// terminal a window with a `>` and a cursor; the agent a robot's head, as
 /// the modeler's dock button for it is.
+///
+/// The suggestions switch is not an icon among them but a BUTTON after
+/// them, with its name and its state in words (Kevin, 2026-12-03: "make the
+/// suggest toggle button more obvious" — as a fifth 15-pixel mark, dim when
+/// off, it had gone unseen for a day): filled in the accent while on,
+/// outlined while off.
 fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::theme::Theme) {
     let size = (15.0 * scale).round();
     let gap = (5.0 * scale).round();
@@ -561,11 +567,22 @@ fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::them
     let px = |v: f32| v.max(0.0).round() as u32;
     let y = strip.y as f32 + (strip.h as f32 - size) * 0.5;
     let n = ICONS.len() as f32;
-    let mut x = (strip.x + strip.w) as f32 - margin - n * size - (n - 1.0) * gap;
+    // The button: as wide as its longer wording, so the icons beside it
+    // stay where they are when it is pressed.
+    let label_px = (11.0 * scale).round();
+    let inset = (6.0 * scale).round();
+    let words = |on: bool| if on { "suggest on" } else { "suggest off" };
+    let button = (2.0 * inset + size * 0.6 + crate::text::measure_label(label_px, words(false)).max(crate::text::measure_label(label_px, words(true)))).ceil();
+    let apart = 2.0 * gap;
+    let mut x = (strip.x + strip.w) as f32 - margin - (n - 1.0) * size - (n - 2.0) * gap - apart - button;
     let shown = panel();
     let mut placed = ICONS.map(|i| (i, Rect::default()));
     for (i, which) in ICONS.into_iter().enumerate() {
-        let r = Rect { x: px(x), y: px(y), w: size as u32, h: size as u32 };
+        let wide = if which == Icon::Suggest { button } else { size };
+        if which == Icon::Suggest {
+            x += apart - gap;
+        }
+        let r = Rect { x: px(x), y: px(y), w: wide as u32, h: size as u32 };
         let on = match which {
             Icon::Files => files_shown(),
             Icon::Repl => shown == Some(Panel::Repl),
@@ -574,7 +591,7 @@ fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::them
             Icon::Suggest => suggest_on(),
         };
         let ink = if on { theme.text_accent } else { theme.text_dim };
-        if on {
+        if on && which != Icon::Suggest {
             fb.round_rect(r, 3.0 * scale, theme.panel_bg, theme.panel_bg);
         }
         let pad = (3.0 * scale).max(2.0);
@@ -615,18 +632,32 @@ fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::them
                 }
             }
             Icon::Suggest => {
-                // A cursor, and text not yet there: a bar and three dots.
+                // Taller than the icons by a pixel or two each way, so it
+                // reads as something to press.
+                let grow = scale.round().max(1.0) as u32;
+                let b = Rect { x: r.x, y: r.y.saturating_sub(grow), w: r.w, h: r.h + 2 * grow };
+                let ink = if on {
+                    fb.round_rect(b, 4.0 * scale, theme.text_accent, theme.text_accent);
+                    theme.panel_bg
+                } else {
+                    fb.round_rect(b, 4.0 * scale, theme.panel_bg, theme.text_dim);
+                    theme.text_dim
+                };
+                // A cursor, and text not yet there: a bar and two dots.
+                let (gx, gw) = (r.x as f32 + inset, size * 0.6 - 3.0 * scale);
                 let line = scale.round().max(1.0);
-                fb.fill_rect(Rect { x: px(ix), y: px(iy), w: px(line), h: px(ih) }, ink);
-                let dot = (iw * 0.16).max(1.0);
-                for k in 0..3 {
-                    let dx = ix + iw * (0.3 + 0.27 * k as f32);
+                fb.fill_rect(Rect { x: px(gx), y: px(iy), w: px(line), h: px(ih) }, ink);
+                let dot = (1.5 * scale).max(1.0);
+                for k in 0..2 {
+                    let dx = gx + line + scale + (gw - line) * 0.5 * k as f32;
                     fb.fill_rect(Rect { x: px(dx), y: px(iy + ih - dot * 1.5), w: px(dot), h: px(dot) }, ink);
                 }
+                let ty = r.y as f32 + (r.h as f32 - label_px) * 0.5 - 1.5 * scale;
+                crate::text::draw_label(fb, px(r.x as f32 + inset + size * 0.6) as i32, ty.round() as i32, label_px, ink, 1.0, words(on));
             }
         }
         placed[i] = (which, r);
-        x += size + gap;
+        x += wide + gap;
     }
     with(|s| s.icons = placed);
 }

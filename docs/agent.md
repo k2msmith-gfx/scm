@@ -270,8 +270,8 @@ page, with each key as it is bound and each setting as it is set; it is a
 part of vi's `:help` too.
 
 **Turning it on and off.** `M-i`, `M-x suggest-mode`, "Suggestions on /
-off" on the editor's menu, or the mark at the right end of the strip (a
-cursor and three dots; lit when on). It is kept per project and starts
+off" on the editor's menu, or the button at the right end of the strip (a
+button that reads "suggest on", filled, or "suggest off", outlined). It is kept per project and starts
 off. While it is on, each pause in your typing sends the text round the
 cursor to Anthropic — about 6,000 characters before it and 1,200 after —
 and that comes out of your subscription's allowance. Off, nothing is sent

@@ -393,15 +393,13 @@ mod tests {
     fn icons() -> ((f64, f64), (f64, f64), (f64, f64)) {
         let mut fb = crate::framebuffer::Framebuffer::new(800, 600);
         app::draw(&mut fb);
-        let m = app::rect(app::MINIBUFFER).unwrap();
-        // Right-aligned 28 px in (clear of the OS resize corner): 15 px
-        // squares, 5 px apart, on the strip.
-        let (right, y) = ((m.x + m.w) as f64 - 28.0, m.y as f64 + m.h as f64 / 2.0);
-        // Left to right: the file tree's, the REPL's, the terminal's — and
-        // then the agent's and the suggestions mark, which is the one at
-        // the right end.
-        let slot = |from_right: f64| (right - from_right * (15.0 + 5.0) - 7.5, y);
-        (slot(4.0), slot(3.0), slot(2.0))
+        // Where they were drawn — the agent's and the suggestions button
+        // are to their right.
+        let centre = |which: app::Icon| {
+            let (_, r) = app::icon_rects().into_iter().find(|(i, _)| *i == which).unwrap();
+            (r.x as f64 + r.w as f64 / 2.0, r.y as f64 + r.h as f64 / 2.0)
+        };
+        (centre(app::Icon::Files), centre(app::Icon::Repl), centre(app::Icon::Terminal))
     }
 
     /// The window's opening size (Kevin, 2026-11-14): 1920×1080 on the Mac's
@@ -1121,6 +1119,14 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         assert_eq!(app::icon_at(term_icon.0, term_icon.1), Some(app::Icon::Terminal));
         assert_eq!(app::icon_at(repl_icon.0, repl_icon.1), Some(app::Icon::Repl));
         assert_eq!(app::icon_at(files_icon.0, files_icon.1), Some(app::Icon::Files));
+        // The suggestions button is after them all, apart, and wide enough
+        // for its words.
+        let rects = app::icon_rects();
+        let of = |which: app::Icon| rects.iter().find(|(i, _)| *i == which).unwrap().1;
+        let (agent, suggest) = (of(app::Icon::Agent), of(app::Icon::Suggest));
+        assert!(suggest.x > agent.x + agent.w + 5 && suggest.w > 3 * agent.w, "{agent:?} {suggest:?}");
+        assert!(suggest.x + suggest.w <= 800 - 28, "clear of the window's corner: {suggest:?}");
+        assert_eq!(app::icon_at(suggest.x as f64 + 2.0, suggest.y as f64 + 2.0), Some(app::Icon::Suggest));
         // Hover help: on an icon its tip floats above it, and leaving clears it.
         let frame = || {
             let mut fb = crate::framebuffer::Framebuffer::new(800, 600);
