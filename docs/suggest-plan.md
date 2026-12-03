@@ -187,10 +187,26 @@ worth having whatever G0 says.
 | **G1** | **The ghost.** The two prims; the Doc's field; `draw` shows it in the `ghost` ink in both themes; `act` clears it. A ghost of several lines: read `draw` first and say here whether the rows below can be opened or the further lines are painted over what is there, as the popup is. | a test sets a ghost and asserts the buffer's text, its modified flag and its undo are untouched, and that a movement clears it; filmed on the journal: one line and four lines, light and dark |
 | **G2** | **The shell around a fake source.** `28-suggest.scm` in `SHELL` and `EMBEDDED`; the rules of "When it asks"; typing through; TAB, `C-g`, Escape; the whole of "The toggle" — the procedure, the key, the menu entry, the mark on the strip, the state kept per project; Scheme buffers only. The source is a procedure a test supplies, answering at once. | tests through the standalone shell: TAB inserts the ghost as one undo step; TAB with no ghost still completes and still indents; typing the ghost's first three characters leaves the rest; nothing is asked in vi normal mode, with a popup up, mid-line, in a Rust buffer, or with the mode off; turning it off with a ghost showing removes the ghost and tells the source to stop; the state survives a restart |
 | **G3** | **The pause and the process.** `suggest.rs` and its prims: the delay, the count, the interrupt of a stale request, the queue and the wake; the process kept as G0 says (spare or recycled); stderr drained; `stop()` at exit. The agent's `Shared` is not touched. | against a fake `claude` (`EDIT_CLAUDE_BIN`, as A2): ten keys typed 50 ms apart make ONE request; an answer for an offset the cursor has left is not shown; a request during an agent turn leaves the agent's process and its turn alive, and the reverse |
-| **G4** | **Scheme, in real use.** The prompt; the bounds on what is sent; the signatures from the buffer's backend, the editor's image or a started ray; the cut to balanced brackets and the read check; the trimming. Turning the mode off stops the process. `docs/agent.md` gains a section. | tests: an answer with one closer too many is shown without it, one that does not read is not shown, and a request made in a scene with a stand-in ray carries the verb's signature. Then Kevin's use is the gate: a day in `edit/scm/*.scm` and a day in a ray scene with ray started; the median pause-to-ghost time and the share of ghosts taken, logged, set down here |
+| **G4** | **Scheme, in real use.** The prompt; the bounds on what is sent; the signatures from the buffer's backend, the editor's image or a started ray; the cut to balanced brackets and the read check; the trimming; **the ghost's indentation is the editor's, not the model's** (below, "The indentation"). Turning the mode off stops the process. `docs/agent.md` gains a section. | tests: an answer with one closer too many is shown without it, one that does not read is not shown, an answer indented wrongly is shown indented as `indent-defun` would leave it and TAB then inserts exactly what was shown, and a request made in a scene with a stand-in ray carries the verb's signature. Then Kevin's use is the gate: a day in `edit/scm/*.scm` and a day in a ray scene with ray started; the median pause-to-ghost time and the share of ghosts taken, logged, set down here |
 | **G5** | **Comfort.** Take a word (`M-right`) or a line; what to do with a suggestion that calls a name nothing binds, on G4's number. | by use |
 | **G6** | **Other languages.** Rust and Lisp buffers, through `*suggest-languages*`: what each sends in place of signatures (a language server's hover, SBCL's arglist) and what stands in for the read check. | a day in `edit/src` |
 | **G7** | **A local source,** only if G4 says the wait is the problem. A fill-in-the-middle model served on localhost; plain HTTP over a `TcpStream` or a `curl` child, so `edit` gains no crate. | the same shell tests with `*suggest-source*` changed and nothing else; the median time beside G4's |
+
+**The indentation** (Kevin, 2026-12-02, of G1's stills: "is the phantom
+text correctly indented?" — there it was, being typed by hand; "yes, add
+it to G4"). The pane draws a ghost as it is given, and the model's leading
+blanks are not to be trusted: G0 did not score them, and in its answers
+they were often wrong where the code was right (`placed-curves.scm`: the
+file goes on at column 16, Sonnet 5.5's answer at column 9). The editor
+already knows the answer — `Language::indent` (`edit/src/language.rs`),
+which Enter and `indent-defun` use. So before a suggestion is shown, each
+line after its first has its leading blanks replaced by what that indenter
+gives for the buffer's text up to the cursor with the suggestion's earlier
+lines after it. A line inside a string the suggestion opened is left as
+the model wrote it, as `indent-defun` leaves strings alone. The ghost is
+then what TAB inserts, character for character, and what the buffer would
+hold after an `indent-defun`. Scheme and Lisp have such an indenter; what
+G6's other languages do instead is G6's to say.
 
 Guessed sizes: G1 about 150 lines of Rust; G2 about 250 of Scheme; G3
 about 350 of Rust; tests as much again.
