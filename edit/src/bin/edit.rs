@@ -10,6 +10,11 @@
 //!
 //! `~/.config/edit/init.scm` is loaded at startup, after the shell, when it
 //! exists.
+//!
+//! `EDIT_TRACE=1 edit` writes a line to stderr for each event the window
+//! is handed and each wake: when it came, counted from the first, and how
+//! long it took here. A wait that is the program's shows as a long event;
+//! one before the event reached the program, as a gap.
 
 use std::num::NonZeroU32;
 use std::rc::Rc;
@@ -358,11 +363,15 @@ impl ApplicationHandler for App {
     /// send — from a reader thread (`edit::wake`): deliver the answers,
     /// then redraw.
     fn user_event(&mut self, event_loop: &ActiveEventLoop, _wake: ()) {
+        let began = trace_start().map(|s| (s, s.elapsed()));
         self.film_requests(event_loop);
         self.session.poll();
         app::mark_dirty();
         self.redraw();
         self.settle(event_loop);
+        if let Some((start, at)) = began {
+            eprintln!("[edit trace] {:9.3} s  {:7.1} ms  wake", at.as_secs_f64(), (start.elapsed() - at).as_secs_f64() * 1000.0);
+        }
     }
 
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
@@ -386,6 +395,12 @@ impl ApplicationHandler for App {
         if self.film.is_none() {
             app::resize(size.width, size.height, window.scale_factor() as f32);
         }
+        // Started from a terminal, the window comes up behind it as far as
+        // the keyboard goes, and the first thing typed went to the terminal
+        // until the window was clicked (Kevin, 2026-12-03).
+        if self.film.is_none() {
+            window.focus_window();
+        }
         self.display = Some(Display { window, surface, _context: context });
         self.redraw();
         // A script that connected while the editor booted woke nothing — the
@@ -393,7 +408,58 @@ impl ApplicationHandler for App {
         self.film_requests(event_loop);
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // `EDIT_TRACE=1`: a line on stderr for each event the window is
+        // handed — when it came, counted from the start, and how long it
+        // took here — so a wait can be told apart: one that is ours shows
+        // as a long event, one before the event reached us as a gap.
+        let Some(start) = trace_start() else { return self.on_window_event(event_loop, id, event) };
+        let what = match &event {
+            WindowEvent::KeyboardInput { event, .. } => format!("key {:?} {:?} (typing pane {:?})", event.logical_key, event.state, app::typing()),
+            WindowEvent::MouseInput { state, .. } => format!("mouse {state:?}"),
+            WindowEvent::Focused(on) => format!("focused {on}"),
+            WindowEvent::RedrawRequested => "redraw".into(),
+            WindowEvent::CursorMoved { .. } => return self.on_window_event(event_loop, id, event),
+            other => format!("{other:?}").split([' ', '(', '{']).next().unwrap_or_default().to_string(),
+        };
+        let at = start.elapsed();
+        self.on_window_event(event_loop, id, event);
+        eprintln!("[edit trace] {:9.3} s  {:7.1} ms  {what}", at.as_secs_f64(), (start.elapsed() - at).as_secs_f64() * 1000.0);
+    }
+
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.film_requests(event_loop);
+        if let Some(at) = self.pie_deadline
+            && std::time::Instant::now() >= at {
+                self.pie_deadline = None;
+                self.session.menu_hold();
+                self.settle(event_loop);
+            }
+        // A playing movie's next frame is a deadline too: show this one,
+        // and sleep until that one is due.
+        let (_, movie) = edit::editorpane::video_tick();
+        self.settle(event_loop);
+        event_loop.set_control_flow(match [self.pie_deadline, movie].into_iter().flatten().min() {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
+    }
+}
+
+/// When the program started, if `EDIT_TRACE` asks for the events' times.
+fn trace_start() -> Option<std::time::Instant> {
+    static START: std::sync::OnceLock<Option<std::time::Instant>> = std::sync::OnceLock::new();
+    *START.get_or_init(|| {
+        std::env::var_os("EDIT_TRACE").map(|_| {
+            let epoch = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+            eprintln!("[edit trace] started at {epoch:.3} (seconds since 1970)");
+            std::time::Instant::now()
+        })
+    })
+}
+
+impl App {
+    fn on_window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => {
                 // No `claude` kept waiting for a suggestion nobody will ask for.
@@ -455,24 +521,6 @@ impl ApplicationHandler for App {
             }
             _ => {}
         }
-    }
-
-    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.film_requests(event_loop);
-        if let Some(at) = self.pie_deadline
-            && std::time::Instant::now() >= at {
-                self.pie_deadline = None;
-                self.session.menu_hold();
-                self.settle(event_loop);
-            }
-        // A playing movie's next frame is a deadline too: show this one,
-        // and sleep until that one is due.
-        let (_, movie) = edit::editorpane::video_tick();
-        self.settle(event_loop);
-        event_loop.set_control_flow(match [self.pie_deadline, movie].into_iter().flatten().min() {
-            Some(at) => ControlFlow::WaitUntil(at),
-            None => ControlFlow::Wait,
-        });
     }
 }
 

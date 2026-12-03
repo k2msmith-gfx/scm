@@ -1059,6 +1059,36 @@ meets one.
 taken out); `cargo clippy --all-targets` clean; the film-mode steps that
 panicked no longer do.
 
+### The keyboard at start, and a wait that was not found (2026-12-03)
+
+Kevin, of the standalone and not of the suggester: "when I bring up edit.
+I have to click in editing pain to get focus and when I type 'i' to
+insert in vi mode, there is a long delay before the line number is
+printed and the first character accepted; very bad". He left before it
+could be asked about: "pls fix and push unattended".
+
+- **The keyboard.** The pane that types at start IS the editor (film
+  mode, with no file, a file, a directory). What was missing is the
+  window's: nothing asked for it. `resumed` now calls `focus_window()`.
+  **Not shown to be his fault's cure**: started from this session the
+  window came up frontmost with and without the call, so the case he has
+  — a terminal that keeps the keyboard — was not repeated here.
+- **The wait was not repeated**, so nothing is known to be fixed. Real
+  keys (System Events) to the real window, started in `/tmp` and in the
+  home directory, with the mode on: `i` handled in 0.1 ms and drawn in 7,
+  the first character in 1 ms, each about 0.2 s after it was sent, which
+  is the sender's own time. Film mode: the same. One guess fits both his
+  symptoms — the click that gives the window the keyboard also makes
+  macOS bring the program forward, and keys typed meanwhile are held —
+  and then asking for the keyboard at start moves that to the start.
+  It is a guess.
+- **`EDIT_TRACE=1`** is how to settle it: a line on stderr for each event
+  and each wake, with when it came and how long it took (`bin/edit.rs`).
+  A wait of ours is a long line; one before the key reached us is a gap
+  before a short one.
+
+**Run:** `cargo test` 787 passed; `cargo clippy --all-targets` clean.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree
