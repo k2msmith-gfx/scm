@@ -954,7 +954,10 @@ it. One run; a count is good to a few.
   99.7% of edit's, from 99.4%). Of the two re-indented in the second run
   one was put right (the model's lines were four columns out) and one
   wrong: the line after a macro's `$( … )*` is stepped in as if the `*`
-  carried an expression on. Not fixed.
+  carried an expression on. Fixed the same day (Kevin: "fix both"):
+  `Rust::indent` knows a repetition's `)` by the `$(` it closes, and its
+  `*`, `+` or `?` — a separator before it or not — carries nothing on.
+  edit's own misses went from 37 lines to 35; ray's count did not move.
 - **A `.rs` file that mentions a Guile form opened as Guile**
   (`scm_binding.rs`, cursor 15 of the first run, where nothing was asked):
   `guile-text?` now leaves a file named for another language alone.

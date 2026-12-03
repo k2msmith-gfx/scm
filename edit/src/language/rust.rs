@@ -115,19 +115,43 @@ impl Language for Rust {
                 _ => leading(here),
             };
         }
-        let mut open: Vec<&Token> = Vec::new();
+        // Open brackets, each with whether a `$` stands before it: `$(`
+        // opens a macro's repetition.
+        let mut open: Vec<(&Token, bool)> = Vec::new();
         let mut prev: Option<&Token> = None;
+        // Where a repetition's `)` ended, while its `*` (or `+`, `?`) may
+        // still follow, one separator between at most; and whether `prev`
+        // is that mark, which ends a repetition and carries nothing on.
+        let mut repeated: Option<((usize, usize), bool)> = None;
+        let mut ends_repeat = false;
         for t in toks.iter().take_while(|t| t.end <= at) {
+            ends_repeat = false;
+            let was = repeated.take();
             match t.kind {
-                Kind::Comment => continue,
-                Kind::Open => open.push(t),
+                Kind::Comment => {
+                    repeated = was;
+                    continue;
+                }
+                Kind::Open => open.push((t, prev.is_some_and(|p| p.kind == Kind::Punct(b'$') && adjacent(p, t)))),
                 Kind::Close => {
-                    open.pop();
+                    if open.pop().is_some_and(|(_, dollar)| dollar) {
+                        repeated = Some((t.end, false));
+                    }
+                }
+                Kind::Punct(c) => {
+                    if let Some((end, separated)) = was.filter(|(end, _)| *end == t.start) {
+                        if matches!(c, b'*' | b'+' | b'?') {
+                            ends_repeat = true;
+                        } else if !separated {
+                            repeated = Some((t.end.max(end), true));
+                        }
+                    }
                 }
                 _ => {}
             }
             prev = Some(t);
         }
+        let open: Vec<&Token> = open.into_iter().map(|(t, _)| t).collect();
         let rest = here.get(byte..).unwrap_or("").trim_start();
         let closer = rest.starts_with([')', ']', '}']);
         let inner = open.last().map(|t| lines[t.start.0].as_bytes()[t.start.1]);
@@ -145,6 +169,7 @@ impl Language for Rust {
             && !rest.starts_with("where")
             && !rest.starts_with("else")
             && (matches!(inner, None | Some(b'{')) || (rest.starts_with('.') && !rest.starts_with("..")))
+            && !ends_repeat
             && prev.is_some_and(|p| match p.kind {
                 Kind::Punct(b';' | b',') | Kind::Open => false,
                 Kind::Close if is_brace(lines, p) => false,
@@ -1212,6 +1237,15 @@ mod tests {
             assert_eq!(reindent(boxed, line), leading(boxed.split('\n').nth(line).unwrap()), "line {line}");
         }
         assert_eq!(reindent("fn f() {\n    g(\n        a,\n        ..b", 3), 8, "a range is not a method");
+        // A macro's repetition ends at its `*`, `+` or `?` — a separator
+        // before it or not — and the line after starts afresh. A product
+        // carried on still steps in.
+        for mark in [")*", ")+", ")?", "),*", ");*"] {
+            let body = format!("macro_rules! m {{\n    ($($a:ident),*) => {{{{\n        $(\n            let $a = 1;\n        {mark}\n        done()");
+            assert_eq!(reindent(&body, 5), 8, "{mark}");
+        }
+        assert_eq!(reindent("fn f() {\n    let x = (a + b) *\n        c", 2), 8);
+        assert_eq!(reindent("fn f() {\n    let x = g(a)?\n        .h()", 2), 8, "a `?` after a call is not a repetition's");
         assert_eq!(reindent("fn f<T>(t: T)\nwhere\n    T: Clone,\n{", 3), 0);
         assert_eq!(reindent("fn f<T>(t: T)\nwhere\n    T: Clone,\n{", 2), 4);
     }
