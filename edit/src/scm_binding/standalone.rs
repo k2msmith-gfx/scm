@@ -801,6 +801,7 @@ mod tests {
             })
             .unwrap_or_default();
         assert!(argv.contains("--model\nclaude-sonnet-4-6\n") && argv.ends_with("--thinking\ndisabled\n"), "{argv}");
+        assert!(argv.contains("--include-partial-messages\n"), "the answer is read as it is written: {argv}");
         assert!(s.eval_to_string("(caar *suggest-times*)").unwrap().parse::<u32>().is_ok(), "each answer is timed");
         // …and what happened is a line each in the log: the answer, that it
         // showed, and — after TAB — that it was taken.

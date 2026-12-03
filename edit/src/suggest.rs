@@ -41,6 +41,10 @@ pub struct Profile {
     pub system: String,
     /// The pause before a request is sent, in ms.
     pub delay: u64,
+    /// How many lines of an answer are read before it is stopped; 0 for
+    /// all of it. A model asked for five lines sometimes writes
+    /// twenty-five, and the wait is as long as the answer.
+    pub stop: usize,
 }
 
 impl Profile {
@@ -59,6 +63,7 @@ impl Profile {
                 "model" => p.model = value,
                 "system" => p.system = value,
                 "delay" => p.delay = value.parse::<f64>().map_err(|_| format!("suggest: delay is not a number: {value}"))?.max(0.0) as u64,
+                "stop" => p.stop = value.parse::<f64>().map_err(|_| format!("suggest: stop is not a number: {value}"))?.max(0.0) as usize,
                 "arg" => p.args.push(value),
                 key => return Err(format!("unknown suggest profile key: {key}")),
             }
@@ -80,7 +85,10 @@ impl Profile {
         };
         let system = std::env::temp_dir().join(format!("edit-suggest-system-{}-{said:016x}.md", std::process::id()));
         std::fs::write(&system, &self.system).map_err(|e| format!("writing the suggest prompt to {}: {e}", system.display()))?;
-        let mut a: Vec<String> = ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--model"].map(String::from).into();
+        // The answer as it is written (`--include-partial-messages`), so one
+        // that runs on can be stopped.
+        let mut a: Vec<String> =
+            ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--model"].map(String::from).into();
         a.push(self.model.clone());
         // No settings, so no hook or plugin runs; no MCP server, no tool, no
         // skill; nothing kept of the conversation.
@@ -96,8 +104,10 @@ impl Profile {
 pub enum Answer {
     /// The text to insert. `ms` is from the request being sent to its
     /// answer being whole; `thinking` the tokens the model thought with,
-    /// which is what a slow answer is made of.
-    Text { id: u64, text: String, ms: u64, thinking: u64 },
+    /// which is what a slow answer is made of. `stopped`: it ran past the
+    /// profile's `stop` lines and was ended there — the text is those
+    /// lines, and nothing is known of its thinking.
+    Text { id: u64, text: String, ms: u64, thinking: u64, stopped: bool },
     /// It could not be asked, or the CLI refused: no `claude`, a model the
     /// login does not offer, a process that died.
     Error { id: u64, text: String },
@@ -244,8 +254,22 @@ fn ask(shared: &Arc<Mutex<State>>, id: u64, prompt: &str, profile: &Profile) -> 
     let sent = writeln!(proc.stdin, "{line}").and_then(|_| proc.stdin.flush());
     let mut answer = None;
     if sent.is_ok() {
+        let mut written = String::new();
         for line in BufReader::new(&mut proc.stdout).lines().map_while(Result::ok) {
             let Ok(ev) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+            // A piece of the answer: once it has run to the lines it may,
+            // it is ended there, and the process with it (below).
+            if ev["type"].as_str() == Some("stream_event") {
+                if let Some(piece) = ev["event"]["delta"]["text"].as_str().filter(|_| ev["event"]["delta"]["type"].as_str() == Some("text_delta")) {
+                    written.push_str(piece);
+                    if let Some(cut) = stop_at(&written, profile.stop) {
+                        written.truncate(cut);
+                        answer = Some(Answer::Text { id, text: written, ms: began.elapsed().as_millis() as u64, thinking: 0, stopped: true });
+                        break;
+                    }
+                }
+                continue;
+            }
             if ev["type"].as_str() != Some("result") {
                 continue;
             }
@@ -259,6 +283,7 @@ fn ask(shared: &Arc<Mutex<State>>, id: u64, prompt: &str, profile: &Profile) -> 
                     text,
                     ms: began.elapsed().as_millis() as u64,
                     thinking: ev["usage"]["output_tokens_details"]["thinking_tokens"].as_u64().unwrap_or(0),
+                    stopped: false,
                 })
             };
             break;
@@ -272,6 +297,22 @@ fn ask(shared: &Arc<Mutex<State>>, id: u64, prompt: &str, profile: &Profile) -> 
         return error(if said.is_empty() { "claude ended without an answer".into() } else { said });
     }
     answer
+}
+
+/// Where to end WRITTEN, an answer so far, because it has run to STOP
+/// lines: the end of its STOP-th line, once the next has begun. Blank lines
+/// it starts with are not counted — an answer at a line's end starts with
+/// the newline — nor is a fence's first line. None while it has not, or
+/// with no stop set.
+fn stop_at(written: &str, stop: usize) -> Option<usize> {
+    if stop == 0 {
+        return None;
+    }
+    let mut from = written.len() - written.trim_start().len();
+    if written[from..].starts_with("```") {
+        from += written[from..].find('\n')? + 1;
+    }
+    written[from..].match_indices('\n').nth(stop - 1).map(|(i, _)| from + i)
 }
 
 /// The request last made is out of date: it will not be sent, or its
@@ -546,8 +587,9 @@ fn indented(lang: &'static dyn crate::language::Language, before: &str, text: &s
 
 /// A stand-in `claude` for the suggester's tests, here and in the binding:
 /// each request line is kept in `$D/stdin` and answered with ANSWER as the
-/// result — after two seconds if the request has "slow" in it, and as a
-/// model the login does not offer if it has "refuse".
+/// result — after two seconds if the request has "slow" in it, as a model
+/// the login does not offer if it has "refuse", and, if it has "ramble",
+/// written a line every 50 ms for forty lines before any result.
 #[cfg(test)]
 pub(crate) fn fake_suggester(name: &str, answer: &str) -> PathBuf {
     crate::agent::fake_claude(
@@ -558,6 +600,13 @@ pub(crate) fn fake_suggester(name: &str, answer: &str) -> PathBuf {
   case "$line" in *slow*) sleep 2;; esac
   case "$line" in
     *refuse*) echo '{{"type":"result","subtype":"success","is_error":false,"result":"There is an issue with the selected model (m). It may not exist or you may not have access to it."}}';;
+    *ramble*)
+      i=0
+      while [ $i -lt 40 ]; do
+        printf '{{"type":"stream_event","event":{{"type":"content_block_delta","delta":{{"type":"text_delta","text":"(line %s)\\n"}}}}}}\n' "$i"
+        i=$((i + 1)); sleep 0.05
+      done
+      echo '{{"type":"result","subtype":"success","is_error":false,"result":"all forty"}}';;
     *) echo '{{"type":"system","subtype":"init"}}'
        echo '{{"type":"result","subtype":"success","is_error":false,"result":"{answer}","usage":{{"output_tokens_details":{{"thinking_tokens":7}}}}}}';;
   esac
@@ -589,7 +638,7 @@ mod tests {
     }
 
     fn profile(bin: &std::path::Path, delay: u64) -> Profile {
-        Profile { bin: Some(bin.into()), model: "m".into(), args: vec!["--thinking".into(), "disabled".into()], system: "continue the code".into(), delay }
+        Profile { bin: Some(bin.into()), model: "m".into(), args: vec!["--thinking".into(), "disabled".into()], system: "continue the code".into(), delay, stop: 0 }
     }
 
     #[test]
@@ -657,6 +706,38 @@ mod tests {
         assert_eq!(poll(), [], "a cancelled request says nothing");
         stop();
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An answer that runs on is ended at the lines it may have, and shown
+    /// then — not when the model has finished with it.
+    #[test]
+    fn an_answer_that_runs_on_is_stopped_at_its_lines() {
+        let bin = fake_suggester("ramble", "(answer)");
+        let began = Instant::now();
+        let id = request("ramble on".into(), Profile { stop: 5, ..profile(&bin, 0) }).unwrap();
+        let got = wait(|a| !a.is_empty());
+        let took = began.elapsed();
+        assert!(
+            matches!(&got[..], [Answer::Text { id: of, text, stopped: true, .. }] if *of == id && text == "(line 0)\n(line 1)\n(line 2)\n(line 3)\n(line 4)"),
+            "{got:?}"
+        );
+        assert!(took < Duration::from_millis(1500), "five lines' worth of waiting, not forty's: {took:?}");
+        // One within its lines is read to its end, as ever.
+        request("short".into(), Profile { stop: 5, ..profile(&bin, 0) }).unwrap();
+        assert!(matches!(&wait(|a| !a.is_empty())[..], [Answer::Text { text, stopped: false, thinking: 7, .. }] if text == "(answer)"));
+        // With no stop set, all of it.
+        request("ramble on".into(), profile(&bin, 0)).unwrap();
+        assert!(matches!(&wait(|a| !a.is_empty())[..], [Answer::Text { text, stopped: false, .. }] if text == "all forty"));
+        stop();
+        let _ = std::fs::remove_dir_all(bin.parent().unwrap());
+
+        // Where it is cut: the newline an answer starts with is not a line
+        // of it, nor is a fence's.
+        assert_eq!(stop_at("a\nb\nc", 2), Some(3));
+        assert_eq!(stop_at("a\nb", 2), None, "the second line may not be done");
+        assert_eq!(stop_at("\n  a\n  b\n  c", 2), Some(8));
+        assert_eq!(stop_at("```scheme\na\nb\nc", 2), Some(13));
+        assert_eq!(stop_at("a\nb\nc\n", 0), None);
     }
 
     /// What cannot be asked is said, not left as silence: a model the login

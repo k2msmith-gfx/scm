@@ -16,15 +16,16 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         Ok(Val::Int(suggest::request(prompt, Profile::from_pairs(&val_textv(args, 1))?)? as i64))
     })?;
     // `(%suggest-poll)` — every answer since the last call, oldest first:
-    // ("text" ID TEXT MS THINKING) or ("error" ID WHY).
+    // ("text" ID TEXT MS THINKING STOPPED) or ("error" ID WHY). STOPPED:
+    // it ran past the profile's `stop` lines and was ended there.
     interp.define_fn("%suggest-poll", |_args: &[Val]| {
         Ok(Val::List(
             suggest::poll()
                 .into_iter()
                 .map(|a| {
                     Val::List(match a {
-                        Answer::Text { id, text, ms, thinking } => {
-                            vec![Val::Str("text".into()), Val::Int(id as i64), Val::Str(text), Val::Int(ms as i64), Val::Int(thinking as i64)]
+                        Answer::Text { id, text, ms, thinking, stopped } => {
+                            vec![Val::Str("text".into()), Val::Int(id as i64), Val::Str(text), Val::Int(ms as i64), Val::Int(thinking as i64), Val::Bool(stopped)]
                         }
                         Answer::Error { id, text } => vec![Val::Str("error".into()), Val::Int(id as i64), Val::Str(text)],
                     })

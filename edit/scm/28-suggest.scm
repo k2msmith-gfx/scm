@@ -280,6 +280,12 @@
 (define *suggest-bin* #f)                  ; a `claude` by path, or #f for the one on PATH
 (define *suggest-delay* 300)               ; ms of no typing before a request is sent
 (define *suggest-lines* 5)                 ; the most an answer is asked to be
+; …and where one that runs on anyway is stopped. The cap above is a request:
+; an answer of 25 lines came to "at most 5" and took 8.4 s, and the wait is
+; as long as the answer. It is read as it is written and ended here. Twice
+; the cap, not the cap: what shows is whole forms, and a form of six lines
+; stopped at five would show nothing. 0 reads every answer to its end.
+(define *suggest-stop-lines* 10)
 (define *suggest-send-before* 6000)        ; characters before the cursor that are sent
 (define *suggest-send-after* 1200)         ; …and after it
 (define *suggest-system*
@@ -315,6 +321,7 @@
 
 (define *suggest-sent* #f)       ; (id . key): the request the process has
 (define *suggest-times* '())     ; (ms . thinking-tokens) of each answer, newest first
+(define *suggest-stopped* 0)     ; how many of them ran on and were stopped
 
 (define (suggest-claude op . args)
   "The `claude` source for suggestions: see *suggest-source*."
@@ -328,6 +335,7 @@
                    (suggest-prompt request)
                    (append (list "model" *suggest-model*
                                  "delay" (number->string *suggest-delay*)
+                                 "stop" (number->string *suggest-stop-lines*)
                                  "system" *suggest-system*)
                            (if *suggest-bin* (list "bin" *suggest-bin*) '())
                            (append-map (lambda (a) (list "arg" a)) *suggest-model-args*)))
@@ -348,9 +356,10 @@
   (for-each
     (lambda (row)
       (match row
-        (("text" id text ms thinking)
+        (("text" id text ms thinking stopped)
          (set! *suggest-times* (cons (cons ms thinking) *suggest-times*))
-         (suggest-log "answer" ms "ms" thinking "thinking")
+         (when stopped (set! *suggest-stopped* (+ *suggest-stopped* 1)))
+         (apply suggest-log "answer" ms "ms" thinking "thinking" (if stopped '("stopped") '()))
          (match *suggest-sent*
            ((sent . key) (when (= sent id) (set! *suggest-sent* #f) (suggest-answer key text)))
            (_ #f)))
@@ -375,5 +384,6 @@
             (string-append " · " (number->string n) " answers, " (seconds (list-ref times (quotient n 2)))
                            " in the middle, " (seconds (list-ref times (- n 1))) " at worst"
                            (if (zero? thought) "" (string-append " · " (number->string thought) " thought first"))
+                           (if (zero? *suggest-stopped*) "" (string-append " · " (number->string *suggest-stopped*) " stopped for length"))
                            " · " (number->string *suggest-shown*) " shown, "
                            (number->string *suggest-taken*) " taken")))))

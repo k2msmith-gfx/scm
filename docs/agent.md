@@ -306,6 +306,7 @@ what is checked). One that cannot be made to fit is not shown at all.
 | `*suggest-model*`, `*suggest-model-args*` | the model and its flags: `"claude-sonnet-4-6"` and `("--thinking" "disabled")` |
 | `*suggest-delay*` | the pause before a request is sent, in ms (300) |
 | `*suggest-lines*` | the most lines an answer is asked for (5) |
+| `*suggest-stop-lines*` | where an answer that runs on anyway is stopped (10; 0 for never) |
 | `*suggest-send-before*`, `*suggest-send-after*` | how much text is sent either side of the cursor |
 | `*suggest-languages*` | where it applies (`("scheme" "lisp")`) |
 | `*suggest-language-notes*` | what a request says of each language |

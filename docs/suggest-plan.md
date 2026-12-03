@@ -726,6 +726,37 @@ shaping; the shell test asks in a `.lisp` buffer); `cargo clippy
 --all-targets` clean. **Not run:** the other gates. **Not tried:** a
 buffer with a running SBCL behind it — the suggestion does not use one.
 
+### An answer that runs on is stopped (2026-12-02)
+
+Kevin, of the 25-line answer above: "what is line-cap stop", then "build
+the line-cap stop". The suggester's process now runs with
+`--include-partial-messages` and `ask` reads the answer as it is written;
+at `stop` lines (a profile key; `*suggest-stop-lines*`, 10) it ends the
+process and queues those lines, marked stopped. Blank lines the answer
+starts with, and a fence's first line, are not counted.
+
+**Ten, not the five that is asked for.** What shows is whole forms: a
+form of six lines stopped at five would show nothing, where read to its
+end it shows whole. Twice the cap keeps those and still bounds the wait.
+It is one variable; 0 reads every answer to its end, as before.
+
+The twenty Lisp cursors again: the 25-line answer came in **2.6 s, not
+8.4**, stopped at ten lines, of which one whole form showed. Everything
+else in the table above was the same to the count. The worst of that run
+was 5.9 s for an answer of five lines that had taken 2.3 s the run
+before — the service's own variance, which a stop does nothing for.
+
+The log line of a stopped answer ends `stopped`, and `(suggest-status)`
+counts them. Its thinking is not known: the count comes with the result,
+which a stopped answer never reaches.
+
+**Run:** `cargo test` 782 passed (one new: a stand-in that writes forty
+lines at 50 ms each is stopped at five in under 1.5 s); `cargo clippy
+--all-targets` clean. Once, with every test running at once,
+`pipe::tests::requests_are_answered_in_order_each_with_its_own_output`
+timed out; alone, and in the two full runs after, it passed. It does not
+touch the suggester.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree
