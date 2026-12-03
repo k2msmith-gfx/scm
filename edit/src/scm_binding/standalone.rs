@@ -701,6 +701,32 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         s.key("C-g");
         s.call("(%editor-undo 1)");
 
+        // All of one taken before the closers pairing put there: the
+        // cursor ends past them, so Return does not break the form — and
+        // it stays where the suggestion ends when told to.
+        s.call("(%editor-set-text 1 \"(define (add-one n)\\n  )\")");
+        s.call("(begin (set! answer \"(+ n 1)\") (%editor-goto-line 1 1) (%editor-act 1 \"end\") (%editor-act 1 \"left\"))");
+        s.text(" ");
+        assert_eq!(ghost(&mut s), "\"(+ n 1)\"");
+        s.key("tab");
+        s.key("return");
+        assert_eq!(text(&mut s), "(define (add-one n)\n   (+ n 1))\n");
+        s.call("(%editor-set-text 1 \"(list [a ] )\")");
+        s.call("(begin (set! answer \"b\") (set! *suggest-pass-closers* #f) (%editor-goto-line 1 0) (%editor-act 1 \"end\"))");
+        for _ in 0..3 {
+            s.call("(%editor-act 1 \"left\")");
+        }
+        s.text(" ");
+        s.key("tab");
+        s.text("!");
+        assert_eq!(text(&mut s), "(list [a  b!] )", "left where it ends");
+        s.call("(begin (set! *suggest-pass-closers* #t) (%editor-undo 1) (%editor-undo 1))");
+        s.text(" ");
+        s.key("tab");
+        s.text("!");
+        assert!(text(&mut s).ends_with("] )!"), "past the closers and the blank among them: {}", text(&mut s));
+        s.call("(begin (set! answer \"zz\") (%editor-set-text 1 \"(define (f x)\\n  (g x))\\n\"))");
+
         // Asked in *scratch*, which has no file — its project is where the
         // editor runs, and the mode is that project's — and in no other
         // buffer without one.

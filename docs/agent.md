@@ -282,7 +282,7 @@ and no process is kept.
 | | |
 |---|---|
 | a suggestion appears | about a third of a second after you stop typing, plus the answer: one to three seconds |
-| TAB | takes all of it, as one undo step (with none showing, TAB completes and indents as ever) |
+| TAB | takes all of it, as one undo step, and leaves the cursor past the closing brackets that follow on its line (with none showing, TAB completes and indents as ever) |
 | M-right, M-down | takes its next word, or its next line, and leaves the rest showing |
 | typing what it says | keeps the rest of it |
 | typing anything else | drops it and asks again |
@@ -329,6 +329,7 @@ such a suggestion) or `:show` (say nothing).
 | `*suggest-lines*` | the most lines an answer is asked for (5) |
 | `*suggest-stop-lines*` | where an answer that runs on anyway is stopped (10; 0 for never) |
 | `*suggest-send-before*`, `*suggest-send-after*` | how much text is sent either side of the cursor |
+| `*suggest-pass-closers*` | with all of one taken, the cursor goes past the closing brackets after it on its line (`#t`) |
 | `*suggest-undefined*` | what is done with one that calls a name nothing defines: `:note`, `:drop` or `:show` |
 | `*suggest-languages*` | where it applies (`("scheme" "lisp" "rust")`) |
 | `*suggest-language-notes*` | what a request says of each language |

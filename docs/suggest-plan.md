@@ -1020,6 +1020,27 @@ took 1.57 s against its 1.5 with every test running at once; it passed in
 the two runs after. **Looked at:** film-mode stills, on and off, at scales 1 and 2. **Not
 tried:** a real click in a window; a light theme.
 
+### All of one taken, the cursor goes past the closers (2026-12-03)
+
+Kevin's "it's not taking whole thing", once he gave the steps: `(define
+(add-one n)`, Return, the suggestion `(+ n 1)`, TAB — and "cursor is
+between the '))', so if I hit return, the expression breaks into two
+lines". The suggestion was all taken; the cursor was left where it ended,
+before the `)` pairing had put there, which is the closer the shaping had
+cut from the answer. So with ALL of a suggestion taken (TAB, or the last
+word or line of one) the cursor now goes past the closing brackets, and
+the blanks among them, that follow it on its line
+(`*suggest-pass-closers*`; #f for where the suggestion ends). It is by
+what follows, not by what the model wrote: the prompt asks it not to
+write those closers, and an answer that obeyed would have left the cursor
+inside all the same. The cost is the case of going on inside the form
+after a suggestion: one `left`.
+
+**Run:** `cargo test` 786 passed (the shell test: TAB, Return, and the
+form is whole; the setting off; a blank among the closers); `cargo clippy
+--all-targets` clean. Against the real `claude`, Kevin's steps in
+`*scratch*`: TAB, Return, `x` left `(define (add-one n)\n  (+ n 1))\nx`.
+
 ## Decisions for Kevin
 
 D1, D3, D4 and D5 are TAKEN as recommended (Kevin, 2026-12-02: "I agree

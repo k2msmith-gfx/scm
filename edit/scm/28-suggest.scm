@@ -302,6 +302,27 @@
       (_ #f))))
 
 ; ── The keys ───────────────────────────────────────────────────────────────
+; Once ALL of a suggestion is taken, the cursor goes past the closing
+; brackets that follow it on its line (Kevin, 2026-12-03: `(+ n 1)` taken
+; before the `)` pairing had put there left the cursor "between the ))",
+; so Return broke the form in two). A suggestion is cut so as not to write
+; those closers, and is asked to complete the form: with it taken, what
+; comes next is after them. #f keeps the cursor where the suggestion ends.
+(define *suggest-pass-closers* #t)
+
+(define (suggest-pass-closers)
+  ; Move past the closers, and the blanks among them, up to the last
+  ; closer before the line's end.
+  (when *suggest-pass-closers*
+    (match (editor-text+point)
+      ((text point)
+       (let loop ((i point) (past 0))
+         (let ((c (if (< i (string-length text)) (string-ref text i) #\newline)))
+           (cond ((memv c '(#\) #\] #\})) (loop (+ i 1) (- (+ i 1) point)))
+                 ((memv c '(#\space #\tab)) (loop (+ i 1) past))
+                 (else (do ((k 0 (+ k 1))) ((= k past))
+                         (%editor-act (editor-pane-id) "right"))))))))))
+
 (set! *suggest-take*
   (lambda ()
     ; TAB: the whole ghost into the buffer, as one undo step. #f with none
@@ -314,6 +335,7 @@
              (set! *suggest-taken* (+ *suggest-taken* 1))
              (suggest-log "taken")
              (%editor-act eid "paste" ghost)
+             (suggest-pass-closers)
              #t)))))
 
 (set! *suggest-dismiss* suggest-dismiss)
@@ -356,8 +378,9 @@
              (begin (set! *suggest-taken* (+ *suggest-taken* 1)) (suggest-log "taken"))
              (begin (set! *suggest-taken-in-part* (+ *suggest-taken-in-part* 1)) (suggest-log "taken" what)))
            (%editor-act eid "paste" (substring ghost 0 end))
-           (when (< end (string-length ghost))
-             (%editor-set-ghost eid (substring ghost end (string-length ghost))))
+           (if (< end (string-length ghost))
+             (%editor-set-ghost eid (substring ghost end (string-length ghost)))
+             (suggest-pass-closers))
            #t))))
 
 (define (suggest-take-word)
@@ -548,7 +571,8 @@
         "brackets follow it), typed characters insert (vi's insert mode, or vi off),\n"
         "and no completion popup is up.\n\n")
   (emit "## With one showing\n\n")
-  (emit "- `TAB` — take **all** of it, as one undo step\n")
+  (emit "- `TAB` — take **all** of it, as one undo step; the cursor ends past the closing\n"
+        "  brackets that follow on its line\n")
   (emit "- `" (key "suggest-take-word") "` — take its next **word**; the rest stays\n")
   (emit "- `" (key "suggest-take-line") "` — take its next **line**; the rest stays\n")
   (emit "- type what it says — the rest stays\n")
@@ -580,6 +604,8 @@
     (list (list "*suggest-delay*" "ms of no typing before one is asked for" (number->string *suggest-delay*))
           (list "*suggest-lines*" "the most lines an answer is asked to be" (number->string *suggest-lines*))
           (list "*suggest-stop-lines*" "where an answer that runs on anyway is stopped; 0 for never" (number->string *suggest-stop-lines*))
+          (list "*suggest-pass-closers*" "with all of one taken, the cursor goes past the closing brackets after it on its line"
+                (if *suggest-pass-closers* "#t" "#f"))
           (list "*suggest-undefined*" "a suggestion calling a name nothing defines: `:note` it, `:drop` it, or `:show` it unremarked"
                 (string-append ":" (keyword->string *suggest-undefined*)))
           (list "*suggest-languages*" "the languages it applies in" (string-join *suggest-languages* " "))
