@@ -6,7 +6,8 @@ that answers ("G3 as built"). G4's shaping of an answer is built too ("G4, the s
 **What is left of G4 is measurement and use**: what to send in place of
 the signatures, and Kevin's two days with the log running. G6 is built,
 both halves ("G6, Common Lisp, as built"; "G6, Rust, as built"), and G5
-("G5 as built").**
+("G5 as built"). All of it is pushed and ray's pin has it: "Where it
+stands at the end of 2026-12-03".**
 The numbers are under "G0 as measured". They change three things the plan
 said before them — the model, how the process is kept, and what the
 signatures are worth — and each place below that G0 overtook says so. The
@@ -1091,6 +1092,53 @@ could be asked about: "pls fix and push unattended".
   before a short one.
 
 **Run:** `cargo test` 787 passed; `cargo clippy --all-targets` clean.
+
+Kevin, later that day, with the build that has the call: "ok seems to be
+fixed now". That is his report of both — the click and the wait — and it
+is all that is known: neither was repeated here before or after, so which
+of the two the call cured, or whether something else changed, is not
+shown. `EDIT_TRACE=1` is still the way to tell if it comes back.
+
+**Which pane has the keyboard stays a click** (Kevin, asked whether it
+goes by the pointer: "ok, keep click-to-focus"). A pane under the pointer
+that takes the keys was weighed and not built: the pointer rests where it
+was left, and a suggestion or a key would go to a pane nobody chose.
+
+### Where it stands at the end of 2026-12-03
+
+Everything above is pushed: this repository at `86038a9`, the last of the
+day's commits (the indenter's rule for a macro's repetition).
+
+**ray's pin is moved to it** (ray `4d671fc0`: `edit`, `schemers`,
+`scm-llvm` and `scm-text` at scm `86038a9`), so a modeler built from a
+clone has all of the day's work — Rust, `*scratch*`, Enter, the cursor
+past the closers, the button, the guard on an empty buffer. It was at
+`554c756`, without G5. ray's test that the modeler hosts the suggester
+asked for the exact list of languages and was changed to ask that
+"scheme" is among them, so a language added here does not fail it there.
+
+ray's gate for that commit, as it went, which is not as it should:
+
+- `cargo test` passed on the third run (ray 1,244, modeler 241). The two
+  before each failed one test that is not the editor's: another session's
+  uncommitted `src/api/masonry_cache.rs`, then
+  `the_census_catches_what_it_claims_to` (a session file the test binary
+  shares; ray mended it the same day, `9b98cbd9`).
+- `cargo test --features oidn,particles` passed (1,324, 241).
+- The UI harness was 119 of 120 twice, a different test each time
+  (`test_render_film` timed out; `test_load_bar` failed one check), each
+  passing in the other run or alone. **It was pushed on that**, on Kevin's
+  "and push", and said so to him.
+- **120 of 120 in one run at 23:09 that night**, headless, against ray
+  `73e6ebf1` — the pin under other sessions' later commits, and a release
+  modeler built at 22:49 with no source newer than it. Which features
+  that binary was built with was not looked at.
+
+Still not done, of all the stages: what to send besides the text (G4's
+measurement, and Kevin's log, which is its gate — not read today); a
+suggestion tried by hand in a real modeler window; G7. Of Rust: anything
+from rust-analyzer; a `;` or `,` after the cursor still counts as text
+following, and nothing is asked.
 
 ## Decisions for Kevin
 
