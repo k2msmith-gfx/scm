@@ -193,10 +193,17 @@ fn with<R>(id: u32, f: impl FnOnce(&mut Content) -> R) -> R {
 
 /// Append text (split on newlines) in one style; scroll snaps to the tail
 /// so new output is always seen.
+///
+/// A TRANSCRIPT keeps its last [`MAX_LINES`] lines and drops the oldest. A
+/// top-anchored LIST keeps every row: its rows are things, one each, and a
+/// host finds the thing under a click by the row's index — the modeler's
+/// outliner in a scene of 9,407 objects listed the last 2,000 of them, a
+/// click selected a different object from the one drawn there, and the rows
+/// appended first, which head the list, were the first dropped (2026-12-05).
 pub fn append(id: u32, style: Style, text: &str) {
     with(id, |c| {
         for line in text.split('\n') {
-            if c.lines.len() >= MAX_LINES {
+            if !c.top_anchor && c.lines.len() >= MAX_LINES {
                 c.lines.pop_front();
             }
             c.lines.push_back((style, line.to_string()));
@@ -1595,6 +1602,25 @@ mod tests {
         assert_eq!(wrap("abcdef", 10), vec!["abcdef"]);
         assert_eq!(wrap("abcdef", 3), vec!["abc", "def"]);
         assert_eq!(wrap("abcdefg", 3), vec!["abc", "def", "g"]);
+    }
+
+    /// A list is not a transcript: every row is kept, in order, so a row's
+    /// index is still the index of the thing it shows.
+    #[test]
+    fn a_top_anchored_list_keeps_every_row() {
+        let id = 901;
+        clear(id);
+        set_top_anchor(id, true);
+        for i in 0..(MAX_LINES + 10) {
+            append(id, Style::Normal, &format!("row {i}"));
+        }
+        with(id, |c| {
+            assert_eq!(c.lines.len(), MAX_LINES + 10, "a list drops no row");
+            assert_eq!(c.lines.front().unwrap().1, "row 0", "the first row is still the first");
+            assert_eq!(c.lines[MAX_LINES + 5].1, format!("row {}", MAX_LINES + 5));
+        });
+        clear(id);
+        set_top_anchor(id, false);
     }
 
     #[test]
