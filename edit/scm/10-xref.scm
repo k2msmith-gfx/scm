@@ -158,18 +158,82 @@ Example: (find-definitions \"stair\")"
               (go (list-ref sites (- i 1)))
               (echo "no definition " ans " — pick 1 to " (number->string (length sites))))))))))
 
+(define (editor-string-around text point)
+  "The contents of the string literal POINT is in or on, on its own line, or
+  #f — a backslash escapes the character after it."
+  (define n (string-length text))
+  (define start (let loop ((i point)) (if (and (positive? i) (not (char=? (string-ref text (- i 1)) #\newline))) (loop (- i 1)) i)))
+  (let loop ((i start) (open #f))
+    (cond ((or (>= i n) (char=? (string-ref text i) #\newline)) #f)
+          ((and open (char=? (string-ref text i) #\\)) (loop (+ i 2) open))
+          ((char=? (string-ref text i) #\")
+           (cond ((not open) (loop (+ i 1) i))
+                 ((<= open point i) (substring text (+ open 1) i))
+                 (else (loop (+ i 1) #f))))
+          (else (loop (+ i 1) open)))))
+
+(define (editor-string-after text point)
+  "The string literal that is the next thing after the token at POINT, on
+  the same line, or #f: the \"settings.scm\" of (include \"settings.scm\") with
+  the cursor on include."
+  (define n (string-length text))
+  (define delim? (editor-delimiter))
+  (let* ((end (let loop ((e point)) (if (and (< e n) (not (delim? (substring text e (+ e 1))))) (loop (+ e 1)) e)))
+         (next (let loop ((i end)) (if (and (< i n) (memv (string-ref text i) '(#\space #\tab))) (loop (+ i 1)) i))))
+    (and (< next n) (char=? (string-ref text next) #\") (editor-string-around text next))))
+
+(define *file-naming-forms* (list "include" "load"))
+; The forms whose first argument names a file, so that M-. on the form's own
+; name goes to the file. A host adds its own: the modeler's scene verbs.
+
+(define (file-named-at-point text point)
+  "The file the text at POINT names, as a path that exists, or #f: a string
+  literal the cursor is in, or the one after include or load with the cursor
+  on that word — resolved against the buffer's own directory, as include
+  resolves it, then as it is written."
+  (define eid (editor-pane-id))
+  (define name
+    (or (editor-string-around text point)
+        (and (member (editor-token-around text point) *file-naming-forms*)
+             (editor-string-after text point))))
+  (and name
+       (not (string=? name ""))
+       (let* ((own (buffer-path (%editor-active-buffer eid)))
+              (dir (and own (let loop ((i (- (string-length own) 1)))
+                              (cond ((< i 0) #f)
+                                    ((char=? (string-ref own i) #\/) (substring own 0 i))
+                                    (else (loop (- i 1)))))))
+              (beside (and dir (not (char=? (string-ref name 0) #\/)) (string-append dir "/" name))))
+         (cond ((and beside (file-exists? beside)) beside)
+               ((file-exists? name) name)
+               (else #f)))))
+
 (define (find-definition-at-point)
   "Jump to the definition of the symbol under the cursor — M-.. Runs
   nothing: the file it is in opens as text. M-, comes back.
 
   Emacs's xref-find-definitions. Searches the loaded scene's files and the preludes
   (see (definition-sites)), the buffer on screen as it stands; the file opens
-  as TEXT, so a definition in another scene's file never loads that scene."
+  as TEXT, so a definition in another scene's file never loads that scene.
+
+  On a FILE'S NAME it opens the file: the cursor in a string that names a
+  file there is — \"settings.scm\" — or on the include or load in front of
+  one. The name is read against the buffer's own directory, as include reads
+  it. A string that names no file is a symbol's business as before."
   (define tp (editor-text+point))
   (define name (editor-token-around (car tp) (cadr tp)))
-  (if (string=? name "")
-    (echo "no symbol at point — C-M-. asks for a name")
-    (jump-to-definition name)))
+  (define eid (editor-pane-id))
+  (cond
+    ((file-named-at-point (car tp) (cadr tp))
+     => (lambda (path)
+          (match (%editor-cursor eid)
+            ((line index) (set! *definition-marks*
+                            (cons (list (%editor-active-buffer eid) line index) *definition-marks*)))
+            (_ #f))
+          (*visit-file* path)
+          (echo (buffer-basename path))))
+    ((string=? name "") (echo "no symbol at point — C-M-. asks for a name"))
+    (else (jump-to-definition name))))
 
 (define (find-definition)
   "Prompt for a name and jump to its definition — C-M-.. Runs nothing: the
