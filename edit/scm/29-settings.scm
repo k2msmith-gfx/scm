@@ -408,8 +408,13 @@ open is kept first."
                (map (lambda (c) (list (string-append (if (eq? c cur) "• " "  ") (keyword->string c)) (pick c)))
                     (%spec-choices spec))
                (if (%state-ref spec :reset) (list (list "  default" (pick 'default))) '()))
-             ; opaque: it opens over text, or over a strip of other values
-             (list-ref rect 0) (+ (list-ref rect 1) (list-ref rect 3)) 0 #t #f)))
+             ; opaque: it opens over text, or over a strip of other values.
+             ; THE HIGHLIGHT STARTS ON THE VALUE THERE IS, where the bullet
+             ; is: it started on the first row, so Down and Return from the
+             ; second of three chose the second again
+             (list-ref rect 0) (+ (list-ref rect 1) (list-ref rect 3))
+             (or (list-index (lambda (c) (eq? c cur)) (%spec-choices spec)) 0)
+             #t #f)))
         (else (%value-edit-open spec rect typed)))))
   #t)
 

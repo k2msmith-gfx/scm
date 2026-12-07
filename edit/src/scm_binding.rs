@@ -517,6 +517,18 @@ mod tests {
         eval(&mut interp, "(edit-value-at rect flag)");
         assert_eq!(eval(&mut interp, "(list on (value-editing?))"), eval(&mut interp, "(list #t #f)"));
 
+        // one of a list gets a menu, its highlight on the value there is:
+        // Down and Return take the NEXT one (the highlight began on the
+        // first row, and from the second of three that chose the second again)
+        eval(&mut interp, r#"
+            (define way :y)
+            (define dir (make-value-spec :kind :choice :choices '(:x :y :z) :label "dir"
+                          :get (lambda () way) :set (lambda (v) (set! way v))))
+            (edit-value-at rect dir)"#);
+        assert_eq!(eval(&mut interp, "(list (menu-open?) (%state-ref *menu* :sel))"), eval(&mut interp, "(list #t 1)"));
+        eval(&mut interp, r#"(on-key "down") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, "(list way (menu-open?))"), eval(&mut interp, "(list :z #f)"));
+
         // by name
         eval(&mut interp, r#"(define-setting "count" :kind :integer :min 1 :get (lambda () n) :set (lambda (v) (set! n v)))"#);
         assert_eq!(eval(&mut interp, r#"(set-setting "count" "5")"#), Val::Int(5));
