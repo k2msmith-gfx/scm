@@ -303,9 +303,13 @@ selects the object it opens a menu for. Replaces ROLE's entry."
         #t)
       #f)))
 
+;; ABOVE A HOST'S TOOLS (80, from 20, 2026-12-06): an open menu takes every
+;; key — a row's or the one that dismisses it — so nothing under it should
+;; see one first. In ray's modeler a tool's own Return, at 39, finished the
+;; tool while the menu of one of its settings was up, and the menu stayed.
 (add-handler
   *key-handlers*
-  20
+  80
   :menu
   (lambda (key)
     (if *menu*

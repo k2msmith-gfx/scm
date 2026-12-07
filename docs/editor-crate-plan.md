@@ -943,9 +943,11 @@ asked for ([repl.md](repl.md), "Events").
     start sbcl? (y/n)"; no, and the send is not run. The `*-start`
     commands, `remote-start`, `remote-stop` and `remote-connect` start
     and stop without asking, and the REPL pane's menu has Start a
-    backend…, Stop the backend and Connect…. `*ask-backend-on-send*` #f in
-    init.scm: no question -- a Scheme file runs here, a Lisp file's first
-    send starts SBCL; the tests boot with it off.
+    backend…, Stop the backend and Connect…. `*ask-backend-on-send*` #f:
+    no question -- a Scheme file runs here, a Lisp file's first send
+    starts SBCL; the tests boot with it off. **Off by default since
+    2026-12-06** (Kevin: "we don't need this prompt. by default, we should
+    just run in the embedded editors scm"); `#t` in init.scm asks again.
   - **ray is one of them again, started by hand** (Kevin, 2026-12-01:
     "if I wanted use ray with just ~/devel/scm/edit, so when I edit a scm
     scene with rust verbs in it, it can find them - even better if I run

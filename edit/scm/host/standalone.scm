@@ -122,8 +122,10 @@ the shell's own (edit/scm/)?"
 ; the send goes to it. A Lisp file asks "Start sbcl? (y/n)" (27-lisp).
 ; Starting one while another runs asks first whether to stop it. Opening a
 ; file asks nothing; the *-start commands and the REPL's menu start one
-; without being asked. *ask-backend-on-send* #f: no question -- a Scheme
-; file runs here, a Lisp file's first send starts SBCL.
+; without being asked. THAT QUESTION IS OFF BY DEFAULT since 2026-12-06
+; (*ask-backend-on-send* #f, 14-remote): no question -- a Scheme file runs
+; here, a Lisp file's first send starts SBCL -- and what follows is what it
+; does when an init.scm turns it on.
 
 (define (asks-for-backend? buf)
   ; Would a send from BUF, a Scheme buffer with no Scheme backend running,

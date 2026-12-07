@@ -431,11 +431,15 @@ $PATH?"
     (_ (echo "nothing called " name " to start — " (string-join (map car *schemes*) ", ")) #f)))
 
 ;; ── Asked for on the first send (the standalone, and 27-lisp) ──────────────
-;; A send from a file with no backend for it may ask where to run
-;; (host/standalone.scm's asking-backend; 27-lisp's for SBCL). #f: no
-;; question -- a Scheme file runs in this image, a Lisp file's first send
-;; starts SBCL.
-(define *ask-backend-on-send* #t)
+;; A send from a file with no backend for it MAY ask where to run
+;; (host/standalone.scm's asking-backend; 27-lisp's for SBCL), and by
+;; default does not: a Scheme file runs in this image, a Lisp file's first
+;; send starts SBCL. (Kevin, 2026-12-06, of the "Run in: editor (RET), lux
+;; (l), scm (s), guile (g)?" it asked from 2026-11-23: "we don't need this
+;; prompt. by default, we should just run in the embedded editors scm. we
+;; can always use start-scm or start-sbcl etc. to fire up a different
+;; backend".) (set! *ask-backend-on-send* #t) in init.scm asks again.
+(define *ask-backend-on-send* #f)
 (define *backend-answered* (make-hash-table equal?))   ; buf -> #t: asked once, not again
 
 (define (send-failed why)

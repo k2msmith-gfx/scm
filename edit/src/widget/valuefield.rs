@@ -67,6 +67,19 @@ pub fn active() -> bool {
     FIELD.with(|v| v.borrow().is_some())
 }
 
+/// Is the window point on the field? A host that hit-tests chrome of its
+/// own under the field (a strip of chips) asks first: a press on the field
+/// is the field's.
+pub fn contains(px: f64, py: f64) -> bool {
+    let ui = f64::from(crate::host::ui_scale());
+    FIELD.with(|v| {
+        v.borrow().as_ref().is_some_and(|f| {
+            let [x, y, w, h] = f.rect.map(f64::from);
+            px >= x - 6.0 * ui && px < x - 6.0 * ui + w && py >= y - 3.0 * ui && py < y + h + 3.0 * ui
+        })
+    })
+}
+
 fn rect_f(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect { x: x.max(0.0).round() as u32, y: y.max(0.0).round() as u32, w: w.max(0.0).round() as u32, h: h.max(0.0).round() as u32 }
 }

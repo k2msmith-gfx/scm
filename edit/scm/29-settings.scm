@@ -66,6 +66,13 @@ What a value is, for the gadget that changes one in place (edit-value-at).
   :format   a procedure (value) → text, in place of the kind's own
   :done     a thunk run when the gadget has finished with the value, kept
             or not
+  :stepper  a procedure (notches fine?) that steps the value its own way —
+            a ring that cycles, a step that scales with the value — in
+            place of the kind's arithmetic. The field has the thumbwheel
+            whatever the kind, and shows the value again after each step
+  :save     a thunk → a thunk that puts the value back exactly as it is
+            now, for Escape after a step, where setting the shown text
+            again would lose what the text rounds away
   :note     words added to what the echo line says of a change — where the
             change now is, what writes it down
 
@@ -86,6 +93,8 @@ Example: (make-value-spec :kind :integer :min 1 :label \"columns\"
                :parse (%spec-opt opts :parse)
                :format (%spec-opt opts :format)
                :done (%spec-opt opts :done)
+               :stepper (%spec-opt opts :stepper)
+               :save (%spec-opt opts :save)
                :note (%spec-opt opts :note)))
 
 (define (%spec-value s) ((%state-ref s :get)))
@@ -239,7 +248,9 @@ can be."
   "(value-editing?)  ->  #t while a value's field is open"
   (if *value-edit* #t #f))
 
-(define (%value-numeric? s) (memq (%state-ref s :kind) '(:integer :float)))
+(define (%value-numeric? s)
+  "Does the field step — a number, or a value with a stepper of its own?"
+  (or (%state-ref s :stepper) (memq (%state-ref s :kind) '(:integer :float))))
 
 (define (%value-edit-draw)
   (let* ((e *value-edit*)
@@ -260,6 +271,7 @@ that already typed in place of the value — a digit that opened it."
       (%make-state :s s :text text :caret (string-length text) :selected (not typed) :rect rect :field rect
                    :before before
                    :unset? (if-let ((u (%state-ref s :unset?))) (u) #f)
+                   :restore (if-let ((save (%state-ref s :save))) (save) #f)
                    :stepped? #f :wheel-drag #f))
     (%value-edit-draw)
     (echo (string-append (%state-ref s :label) ": type a value, Return keeps it, Escape puts "
@@ -292,9 +304,11 @@ was refused and the field stays for another go."
   (when *value-edit*
     (let* ((e *value-edit*) (s (%state-ref e :s)))
       (when (%state-ref e :stepped?)
-        (if (and (%state-ref e :unset?) (%state-ref s :reset))
-            (value-spec-set! s 'default)
-            (value-spec-set! s (%state-ref e :before))))
+        (cond ((%state-ref e :restore)
+               ((%state-ref e :restore))
+               (for-each (lambda (h) ((cdr h))) *value-changed-hooks*))
+              ((and (%state-ref e :unset?) (%state-ref s :reset)) (value-spec-set! s 'default))
+              (else (value-spec-set! s (%state-ref e :before)))))
       (%value-edit-close)
       (echo (string-append (%state-ref s :label) " " (%state-ref e :before) " — left as it was")))))
 
@@ -312,8 +326,19 @@ was refused and the field stays for another go."
   "Step the number in the field by NOTCHES of the spec's step — a tenth of
 it with FINE? for a float, ten of it for an integer — and set it at once. A
 step that would pass a limit stops at the limit."
-  (let* ((e *value-edit*) (s (%state-ref e :s)))
-    (when (%value-numeric? s)
+  (let* ((e *value-edit*) (s (%state-ref e :s)) (stepper (%state-ref s :stepper)))
+    (when stepper
+      ; the value's own step: taken, then read back
+      (guard (err (#t (echo (if (error-object? err) (error-object-message err) (*show-value* err)))))
+        (stepper notches fine?)
+        (for-each (lambda (h) ((cdr h))) *value-changed-hooks*)
+        (let ((text (%spec-text s (%spec-value s))))
+          (hash-table-set! e :text text)
+          (hash-table-set! e :caret (string-length text))
+          (hash-table-set! e :selected #t)
+          (hash-table-set! e :stepped? #t)
+          (%value-edit-draw))))
+    (when (and (not stepper) (%value-numeric? s))
       (let* ((kind (%state-ref s :kind))
              (typed (string->number (string-trim-both (%state-ref e :text))))
              (from (if (and typed (real? typed)) typed (%spec-value s)))
@@ -370,7 +395,8 @@ open is kept first."
                (map (lambda (c) (list (string-append (if (eq? c cur) "• " "  ") (keyword->string c)) (pick c)))
                     (%spec-choices spec))
                (if (%state-ref spec :reset) (list (list "  default" (pick 'default))) '()))
-             (list-ref rect 0) (+ (list-ref rect 1) (list-ref rect 3)) 0 #f #f)))
+             ; opaque: it opens over text, or over a strip of other values
+             (list-ref rect 0) (+ (list-ref rect 1) (list-ref rect 3)) 0 #t #f)))
         (else (%value-edit-open spec rect typed)))))
   #t)
 
@@ -397,15 +423,27 @@ open is kept first."
                #t)
              (not (%value-edit-commit))))))
 
+;; … and after every click, whoever claimed it: a click a tool took never
+;; reached the handler above, and the field must not stay up over it.
+(add-handler
+  *click-handlers*
+  0
+  :value-field-sweep
+  (lambda (x y shift)
+    (when (and *value-edit* (not (%in-field? (%state-ref *value-edit* :field) x y)))
+      (%value-edit-commit))
+    #f))
+
 (add-handler
   *text-handlers*
   40
   :value-field
   (lambda (str) (and *value-edit* (begin (%value-edit-insert str) #t))))
 
+;; Above an open menu's (80) and any host tool's: the field is in front.
 (add-handler
   *key-handlers*
-  40
+  85
   :value-field
   (lambda (key)
     (and *value-edit*
@@ -440,7 +478,11 @@ open is kept first."
              ((equal? key "S-up") (%value-edit-step 1 #t))
              ((equal? key "S-down") (%value-edit-step -1 #t))
              ; a chord is a command: the value is kept and the chord goes on
-             ((chorded? key) (%value-edit-commit)))
+             ((chorded? key) (%value-edit-commit))
+             ; with no typing surface under the field (a chip on a strip)
+             ; a printable key arrives as a key, not as text
+             ((equal? key "space") (%value-edit-insert " "))
+             ((= 1 (string-length key)) (%value-edit-insert key)))
            ; every key but a chord is the field's
            (not (chorded? key))))))
 
