@@ -290,15 +290,26 @@ that already typed in place of the value — a digit that opened it."
 was refused and the field stays for another go."
   (let* ((e *value-edit*) (s (%state-ref e :s)) (text (string-trim-both (%state-ref e :text))))
     (guard (err (#t (echo (if (error-object? err) (error-object-message err) (*show-value* err))) #f))
-      (if (and (equal? text (%state-ref e :before)) (not (%state-ref e :stepped?)))
-          (begin (%value-edit-close) (echo (string-append (%state-ref s :label) " " text " — unchanged")) #t)
+      (cond
+        ((and (equal? text (%state-ref e :before)) (not (%state-ref e :stepped?)))
+         (%value-edit-close)
+         (echo (string-append (%state-ref s :label) " " text " — unchanged"))
+         #t)
+        ; A STEP IS ALREADY SET, and exactly: the text is what the field
+        ; shows of it. Setting the text again would round a value stepped to
+        ; 0.6743 down to the 0.674 on show.
+        ((and (%state-ref e :stepped?) (equal? text (%state-ref e :step-text)))
+         (%value-edit-close)
+         (%spec-said s (%state-ref e :before))
+         #t)
+        (else
           (begin
             ; the field's own text is what is kept — a step already set is
             ; that same text, so this is a no-op for it
             (value-spec-set! s text)
             (%value-edit-close)
             (%spec-said s (%state-ref e :before))
-            #t)))))
+            #t))))))
 
 (define (%value-edit-cancel)
   (when *value-edit*
@@ -337,6 +348,7 @@ step that would pass a limit stops at the limit."
           (hash-table-set! e :caret (string-length text))
           (hash-table-set! e :selected #t)
           (hash-table-set! e :stepped? #t)
+          (hash-table-set! e :step-text text)
           (%value-edit-draw))))
     (when (and (not stepper) (%value-numeric? s))
       (let* ((kind (%state-ref s :kind))
@@ -357,6 +369,7 @@ step that would pass a limit stops at the limit."
           (hash-table-set! e :caret (string-length text))
           (hash-table-set! e :selected #t)
           (hash-table-set! e :stepped? #t)
+          (hash-table-set! e :step-text text)
           (%value-edit-draw))))))
 
 (define (%in-field? r x y)
