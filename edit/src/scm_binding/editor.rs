@@ -747,6 +747,78 @@ prim! {
 }
 
 prim! {
+    /// `(%editor-markdown-link id)` → `(href text x y w h)`, the reading
+    /// view's link under the cursor — where it points, the text shown, and
+    /// that text's window rectangle — or nil off a link. Read after a click
+    /// has placed the cursor.
+    "%editor-markdown-link", fn editor_markdown_link(id: num) {
+        match crate::editorpane::markdown_link_at_cursor(id as u32) {
+            Some((href, text, r)) => Out::Many(
+                [Out::Text(href), Out::Text(text)].into_iter().chain(r.into_iter().map(|v| Out::Num(f64::from(v)))).collect(),
+            ),
+            None => Out::Nil,
+        }
+    }
+}
+
+prim! {
+    /// `(%set-value-field text x y w h caret flags)` — put the little field
+    /// up over a value on a page (or move it): TEXT with the caret after
+    /// CARET of its characters, in window pixels, at least W wide. FLAGS: 1 =
+    /// the whole text is selected, 2 = draw the thumbwheel at its end.
+    /// → `(x y w h)` as it will be drawn. `(%clear-value-field)` takes it
+    /// down; `(%value-field)` → `(text x y w h)` or #f.
+    "%set-value-field", fn set_value_field(text: opt_text, x: num, y: num, w: num, h: num, caret: num, flags: num) {
+        let text = text.unwrap_or_default();
+        let flags = flags as u32;
+        let caret = (caret.max(0.0) as usize).min(text.chars().count());
+        let r = crate::valuefield::set(crate::valuefield::ValueField {
+            text,
+            rect: [x as f32, y as f32, w as f32, h as f32],
+            caret,
+            selected: flags & 1 != 0,
+            wheel: flags & 2 != 0,
+        });
+        Out::nums(r.into_iter().map(f64::from))
+    }
+}
+
+prim! {
+    "%clear-value-field", fn clear_value_field() {
+        crate::valuefield::clear();
+        Out::Nil
+    }
+}
+
+prim! {
+    "%value-field", fn value_field() {
+        match crate::valuefield::get() {
+            Some(f) => Out::Many(
+                std::iter::once(Out::Text(f.text)).chain(f.rect.into_iter().map(|v| Out::Num(f64::from(v)))).collect(),
+            ),
+            None => Out::Nil,
+        }
+    }
+}
+
+prim! {
+    /// `(%editor-vi?)` → 1 when vi editing is on (set-editor-vi), else 0.
+    "%editor-vi?", fn editor_vi_p() {
+        Out::Num(crate::editorpane::vi_on() as u8 as f64)
+    }
+}
+
+prim! {
+    /// `(%editor-markdown-refresh id src)` — new source for the active
+    /// markdown buffer, its view, cursor and scroll kept. 1 when it was a
+    /// markdown buffer, else 0.
+    "%editor-markdown-refresh", fn editor_markdown_refresh(id: num, a1: opt_text) {
+        let ok = a1.is_some_and(|src| crate::editorpane::refresh_markdown_text(id as u32, &src));
+        Out::Num(ok as u8 as f64)
+    }
+}
+
+prim! {
     /// `(%editor-markdown? id)` — 1 when the active buffer is a view-only markdown
     /// buffer, else 0.
     "%editor-markdown?", fn editor_markdown_p(id: num) {
@@ -837,5 +909,11 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         editor_open_markdown_text::install(interp)?,
         editor_toggle_markdown::install(interp)?,
         editor_markdown_p::install(interp)?,
+        editor_markdown_link::install(interp)?,
+        editor_markdown_refresh::install(interp)?,
+        set_value_field::install(interp)?,
+        clear_value_field::install(interp)?,
+        value_field::install(interp)?,
+        editor_vi_p::install(interp)?,
     ])
 }

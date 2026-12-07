@@ -794,6 +794,8 @@ fn pad_y(rect_h: f32, row_h: f32) -> f32 {
 /// Draw the popup overlay, if active — called LAST in paint, after every
 /// pane and the status strip.
 pub fn draw_overlay(fb: &mut Framebuffer) {
+    // A value's field on a page: over the panes, under a menu.
+    super::valuefield::draw(fb);
     let (kind, lines, selected, sel_active, active, proportional, bx, boxes, center, mark, row_h, pad, glass) =
         OVERLAY.with(|o| {
             let o = o.borrow();

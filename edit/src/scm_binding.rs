@@ -175,7 +175,7 @@ mod xref;
 /// evaluates these after installing the prims and before its own prelude,
 /// so its files can bind the shell's hooks and add to its chains — never the
 /// other way round.
-pub const SHELL: &[&str] = &["00-base", "01-handlers", "02-keymap", "03-menus", "04-minibuffer", "05-buffers", "06-help", "07-backend", "08-sends", "09-complete", "10-xref", "11-diagnostics", "12-error-pane", "13-term", "14-remote", "15-guile", "16-repl-commands", "17-files", "18-search", "19-ex", "20-rust", "21-ray", "22-warnings", "23-structure", "24-refactor", "25-agent", "26-rust-repl", "27-lisp", "28-suggest"];
+pub const SHELL: &[&str] = &["00-base", "01-handlers", "02-keymap", "03-menus", "04-minibuffer", "05-buffers", "06-help", "07-backend", "08-sends", "09-complete", "10-xref", "11-diagnostics", "12-error-pane", "13-term", "14-remote", "15-guile", "16-repl-commands", "17-files", "18-search", "19-ex", "20-rust", "21-ray", "22-warnings", "23-structure", "24-refactor", "25-agent", "26-rust-repl", "27-lisp", "28-suggest", "29-settings"];
 
 /// Where [`SHELL`]'s files are in the tree this binary was built from. They
 /// are read from there while it exists, so an edit to one takes effect
@@ -218,6 +218,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("26-rust-repl", include_str!("../scm/26-rust-repl.scm")),
     ("27-lisp", include_str!("../scm/27-lisp.scm")),
     ("28-suggest", include_str!("../scm/28-suggest.scm")),
+    ("29-settings", include_str!("../scm/29-settings.scm")),
     ("host/prelude", include_str!("../scm/host/prelude.scm")),
     ("host/standalone", include_str!("../scm/host/standalone.scm")),
     ("host/themes", include_str!("../scm/host/themes.scm")),
@@ -432,6 +433,98 @@ mod tests {
         }
         assert_eq!(GUILE_SERVE, std::fs::read_to_string(shell_dir().join("../guile/serve.scm")).unwrap());
         assert_eq!(SBCL_SERVE, std::fs::read_to_string(shell_dir().join("../sbcl/serve.lisp")).unwrap());
+    }
+
+    /// The gadget that changes a value where it is read (29-settings), with
+    /// no page and no pane under it: a spec, a rectangle, and the keys.
+    #[test]
+    fn a_value_is_changed_in_a_field_by_its_kind() {
+        let mut interp = scm::Interp::new().expect("interp");
+        install(&mut interp, &mut |_| {}).expect("install");
+        let (src, host) = shell_source("host/prelude").expect("host prelude");
+        interp.eval_named(&src, &host).expect("host prelude loads");
+        eval(&mut interp, r#"
+            (define *typing* #f)
+            (define (%focused-pane) 0)
+            (define (%typing-pane) *typing*)
+            (define (%pane-at x y) (list 0 "text"))
+            (define (%os-clock) 0)
+            (define (%hold-typing id) (set! *typing* id))
+            (define (%release-typing) (set! *typing* #f))
+            (define (%os-realpath p) p)"#);
+        for name in SHELL {
+            let (src, path) = shell_source(name).expect("read");
+            interp.eval_named(&src, &path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+        eval(&mut interp, r#"
+            (set! *pane-id* (lambda (key) (and (eq? key :minibuffer) 7)))
+            (define (said) (%pane-row-text 7 (- (%pane-row-count 7) 1)))
+            (define n 4)
+            (define x 1.0)
+            (define on #f)
+            (define done 0)
+            (define count (make-value-spec :kind :integer :min 1 :max 9 :label "count"
+                            :get (lambda () n) :set (lambda (v) (set! n v))
+                            :done (lambda () (set! done (+ done 1))) :note "kept"))
+            (define gain (make-value-spec :kind :float :min 0 :step 0.5 :label "gain"
+                           :get (lambda () x) :set (lambda (v) (set! x v))))
+            (define flag (make-value-spec :kind :toggle :label "flag"
+                           :get (lambda () on) :set (lambda (v) (set! on v))))
+            (define rect '(100 50 20 18))"#);
+        let field = |i: &mut scm::Interp| eval(i, "(let ((f (%value-field))) (and f (car f)))");
+        let text = |s: &str| Val::Str(s.into());
+
+        // the field opens on the value, selected: typing replaces it, Return keeps it
+        eval(&mut interp, "(edit-value-at rect count)");
+        assert_eq!(field(&mut interp), text("4"));
+        eval(&mut interp, r#"(on-text "7")"#);
+        assert_eq!(field(&mut interp), text("7"));
+        assert_eq!(eval(&mut interp, "n"), Val::Int(4), "nothing is set until Return");
+        eval(&mut interp, r#"(on-key "return")"#);
+        assert_eq!(eval(&mut interp, "(list n (value-editing?) done)"), eval(&mut interp, "(list 7 #f 1)"));
+        assert_eq!(eval(&mut interp, "(said)"), text("count 4 → 7 — kept"));
+
+        // an integer stays one, and a limit is a refusal that names itself
+        eval(&mut interp, r#"(edit-value-at rect count) (on-text "1") (on-text ".") (on-text "5") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, "(list n (value-editing?))"), eval(&mut interp, "(list 7 #t)"), "refused, the field stays");
+        assert_eq!(eval(&mut interp, "(said)"), text("count is a whole number; 1.5 is not"));
+        eval(&mut interp, r#"(on-key "backspace") (on-key "backspace") (on-text "2") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, "(said)"), text("count: 12 is above its most, 9"));
+        eval(&mut interp, "(on-escape)");
+        assert_eq!(eval(&mut interp, "(list n (value-editing?))"), eval(&mut interp, "(list 7 #f)"));
+
+        // the wheel steps it at once and stops at the limit; Escape puts the old value back
+        eval(&mut interp, "(edit-value-at rect count) (on-wheel 1 0 0 #f #f)");
+        assert_eq!(eval(&mut interp, "n"), Val::Int(8));
+        eval(&mut interp, "(on-wheel 1 0 0 #f #t)");
+        assert_eq!(eval(&mut interp, "n"), Val::Int(9), "ten steps stop at the most");
+        eval(&mut interp, "(on-escape)");
+        assert_eq!(eval(&mut interp, "n"), Val::Int(7));
+
+        // a float typed as a whole number is still a float, and steps by tenths of its step
+        eval(&mut interp, r#"(edit-value-at rect gain) (on-text "2") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, "(list x (exact? x))"), eval(&mut interp, "(list 2.0 #f)"));
+        eval(&mut interp, r#"(edit-value-at rect gain) (on-key "up") (on-key "S-up") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, "x"), Val::Float(2.55));
+
+        // a digit that opened the field is in it, and adds
+        eval(&mut interp, r#"(edit-value-at rect count "3")"#);
+        assert_eq!(field(&mut interp), text("3"));
+        eval(&mut interp, r#"(on-key "return")"#);
+        assert_eq!(eval(&mut interp, "n"), Val::Int(3));
+
+        // an on/off flips, with no field
+        eval(&mut interp, "(edit-value-at rect flag)");
+        assert_eq!(eval(&mut interp, "(list on (value-editing?))"), eval(&mut interp, "(list #t #f)"));
+
+        // by name
+        eval(&mut interp, r#"(define-setting "count" :kind :integer :min 1 :get (lambda () n) :set (lambda (v) (set! n v)))"#);
+        assert_eq!(eval(&mut interp, r#"(set-setting "count" "5")"#), Val::Int(5));
+        assert_eq!(
+            eval(&mut interp, r#"(guard (e (#t (error-object-message e))) (set-setting "count" 0))"#),
+            text("count: 0 is below its least, 1")
+        );
+        assert_eq!(eval(&mut interp, r#"(setting-link "count" "5")"#), text("[5](setting:count)"));
     }
 
     #[test]

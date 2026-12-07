@@ -1409,6 +1409,10 @@ struct Markdown {
     dir: Option<std::path::PathBuf>,
     /// The reading view's pictures, each on a line of its own.
     images: Vec<MdImage>,
+    /// The reading view's links: the bytes of the DISPLAYED text each one
+    /// covers and where it points — what a host asks of a click
+    /// ([`markdown_link_at_cursor`]). Empty in the source view.
+    links: Vec<(std::ops::Range<usize>, String)>,
 }
 
 /// A picture in the reading view (`![alt](path)`): the line it is drawn
@@ -1527,7 +1531,7 @@ fn md_layout_source(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(std
 /// spaces); the pane wraps them to width.
 #[cfg(test)]
 fn md_layout_reading(theme: &crate::theme::Theme, src: &str) -> (String, Vec<(std::ops::Range<usize>, MdStyle)>) {
-    let (text, spans, _) = md_layout_reading_with_images(theme, src, &|_| None);
+    let (text, spans, _, _) = md_layout_reading_with_images(theme, src, &|_| None);
     (text, spans)
 }
 
@@ -1541,7 +1545,7 @@ fn md_layout_reading_with_images(
     theme: &crate::theme::Theme,
     src: &str,
     size: &dyn Fn(&str) -> Option<(f32, f32)>,
-) -> (String, Vec<(std::ops::Range<usize>, MdStyle)>, Vec<(usize, String, f32)>) {
+) -> (String, Vec<(std::ops::Range<usize>, MdStyle)>, Vec<(usize, String, f32)>, Vec<(std::ops::Range<usize>, String)>) {
     use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
     // Newline bookkeeping: `nl` ensures we're at a line start, `blank` ensures
@@ -1570,6 +1574,10 @@ fn md_layout_reading_with_images(
     let mut out = String::new();
     let mut spans: Vec<(std::ops::Range<usize>, MdStyle)> = Vec::new();
     let (mut bold, mut italic, mut link) = (0u32, 0u32, 0u32);
+    // The links, as the displayed bytes they cover: one opens where its
+    // text begins and is kept when it closes.
+    let mut links: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    let mut open_links: Vec<(usize, String)> = Vec::new();
     let mut code_block = false;
     let mut quote = 0u32;
     let mut heading: Option<HeadingLevel> = None;
@@ -1668,8 +1676,18 @@ fn md_layout_reading_with_images(
             Event::End(TagEnd::Strong) => bold = bold.saturating_sub(1),
             Event::Start(Tag::Emphasis) => italic += 1,
             Event::End(TagEnd::Emphasis) => italic = italic.saturating_sub(1),
-            Event::Start(Tag::Link { .. }) => link += 1,
-            Event::End(TagEnd::Link) => link = link.saturating_sub(1),
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                link += 1;
+                open_links.push((out.len(), dest_url.to_string()));
+            }
+            Event::End(TagEnd::Link) => {
+                link = link.saturating_sub(1);
+                if let Some((start, href)) = open_links.pop()
+                    && out.len() > start
+                {
+                    links.push((start..out.len(), href));
+                }
+            }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 if let Some((w, h)) = size(&dest_url) {
                     nl(&mut out);
@@ -1764,7 +1782,7 @@ fn md_layout_reading_with_images(
     while out.ends_with('\n') {
         out.pop();
     }
-    (out, spans, images)
+    (out, spans, images, links)
 }
 
 /// A markdown table as it is read: rows of cells, each cell its styled runs.
@@ -1900,11 +1918,11 @@ fn md_render(pane: &mut Doc, fs: &mut FontSystem, family: &str, base_px: f32, re
         let dw = (w as f32 * ui).min(base_px * MD_IMAGE_EMS).round().max(1.0);
         Some((dw, dw * h as f32 / w as f32))
     };
-    let (text, spans, images) = if reading {
+    let (text, spans, images, links) = if reading {
         md_layout_reading_with_images(&theme, &src, &size)
     } else {
         let (text, spans) = md_layout_source(&theme, &src);
-        (text, spans, Vec::new())
+        (text, spans, Vec::new(), Vec::new())
     };
     if replace_text {
         pane.editor.with_buffer_mut(|buffer| {
@@ -1924,6 +1942,7 @@ fn md_render(pane: &mut Doc, fs: &mut FontSystem, family: &str, base_px: f32, re
     pane.editor.shape_as_needed(fs, false);
     if let Some(md) = &mut pane.md {
         md.applied_px = base_px;
+        md.links = links;
         md.images = images
             .into_iter()
             .map(|(line, url, w)| MdImage { line, path: resolve(&url), w: w as u32, full: None, scaled: None, failed: false })
@@ -1946,7 +1965,7 @@ fn open_markdown_in(id: u32, src: &str, dir: Option<std::path::PathBuf>) {
     with_pane(id, |fs, pane, family| {
         pane.image = None;
         pane.video = None;
-        pane.md = Some(Markdown { src, reading: false, applied_px: px, dir, images: Vec::new() });
+        pane.md = Some(Markdown { src, reading: false, applied_px: px, dir, images: Vec::new(), links: Vec::new() });
         md_render(pane, fs, family, px, true);
         pane.dirty = false;
         pane.ghost = None;
@@ -1985,6 +2004,79 @@ pub fn toggle_markdown_reading(id: u32) -> i32 {
     });
     crate::host::mark_dirty_ui();
     result
+}
+
+/// A link of the reading view under the cursor, for a host that makes a
+/// click on one do something: where it points, the text it shows, and the
+/// window rectangle (x, y, w, h) of that text on the cursor's row — where a
+/// gadget about it opens. None in the source view, off a link, and before
+/// the first layout. A click puts the cursor first, so "under the cursor"
+/// is "under the click".
+pub fn markdown_link_at_cursor(id: u32) -> Option<(String, String, [f32; 4])> {
+    let rect = crate::host::rect(id)?;
+    let pad = PAD * crate::host::ui_scale();
+    with_pane(id, |fs, pane, _| {
+        let md = pane.md.as_ref().filter(|md| md.reading)?;
+        pane.editor.shape_as_needed(fs, false);
+        let cur = pane.editor.cursor();
+        let gutter = pane.gutter;
+        pane.editor.with_buffer(|b| {
+            let line_start: usize = b.lines.iter().take(cur.line).map(|l| l.text().len() + 1).sum();
+            let line = b.lines.get(cur.line)?.text();
+            let at = line_start + cur.index;
+            // A click on the right half of a link's last letter leaves the
+            // cursor after it: the end counts.
+            let (range, href) = md.links.iter().find(|(r, _)| r.start <= at && at <= r.end)?;
+            let (ls, le) = (range.start.saturating_sub(line_start), (range.end - line_start).min(line.len()));
+            let text = line.get(ls..le)?.to_string();
+            let mut found: Option<[f32; 4]> = None;
+            for run in b.layout_runs().filter(|r| r.line_i == cur.line) {
+                let mut x: Option<(f32, f32)> = None;
+                let mut holds_cursor = false;
+                for g in run.glyphs.iter().filter(|g| g.start >= ls && g.start < le) {
+                    let (lo, hi) = x.unwrap_or((g.x, g.x + g.w));
+                    x = Some((lo.min(g.x), hi.max(g.x + g.w)));
+                    holds_cursor |= g.start <= cur.index && cur.index <= g.end;
+                }
+                if let Some((lo, hi)) = x {
+                    let here = [rect.x as f32 + pad + gutter + lo, rect.y as f32 + pad + run.line_top, hi - lo, run.line_height];
+                    if holds_cursor {
+                        found = Some(here);
+                        break;
+                    }
+                    found.get_or_insert(here);
+                }
+            }
+            Some((href.clone(), text, found?))
+        })
+    })
+}
+
+/// Give the active markdown buffer new source, keeping the view it is in
+/// (reading or source), the cursor and the scroll — a generated page that
+/// is redrawn because one of its values changed must not jump to its top.
+/// False when the buffer is not a markdown one.
+pub fn refresh_markdown_text(id: u32, src: &str) -> bool {
+    let px = editor_px();
+    let done = with_pane(id, |fs, pane, family| {
+        let Some(md) = &mut pane.md else { return false };
+        md.src = src.to_string();
+        let cursor = pane.editor.cursor();
+        let scroll = pane.editor.with_buffer(|b| b.scroll());
+        md_render(pane, fs, family, px, true);
+        let lines = pane.editor.with_buffer(|b| b.lines.len());
+        if cursor.line < lines {
+            let len = pane.editor.with_buffer(|b| b.lines[cursor.line].text().len());
+            let mut c = cursor;
+            c.index = c.index.min(len);
+            pane.editor.set_cursor(c);
+        }
+        pane.editor.with_buffer_mut(|b| b.set_scroll(scroll));
+        pane.editor.shape_as_needed(fs, false);
+        true
+    });
+    crate::host::mark_dirty_ui();
+    done
 }
 
 /// Whether the active buffer is a view-only markdown buffer (help/keybindings/
@@ -5199,6 +5291,17 @@ mod tests {
 
     /// A table reads as aligned columns — it ran together into one
     /// paragraph before (Kevin, 2026-11-14, on :help).
+    /// A link is kept as the displayed bytes it covers and where it points,
+    /// which is what lets a host make a click on one do something.
+    #[test]
+    fn markdown_reading_view_keeps_where_its_links_are() {
+        let theme = crate::theme::get();
+        let src = "# Settings\n\n- **Samples:** [64](setting:samples)\n- **Denoise:** [on](setting:denoise) and plain\n";
+        let (text, _, _, links) = md_layout_reading_with_images(&theme, src, &|_| None);
+        let shown: Vec<(&str, &str)> = links.iter().map(|(r, href)| (&text[r.clone()], href.as_str())).collect();
+        assert_eq!(shown, [("64", "setting:samples"), ("on", "setting:denoise")]);
+    }
+
     #[test]
     fn markdown_reading_view_sets_tables_in_columns() {
         let theme = crate::theme::get();
@@ -5275,7 +5378,7 @@ mod tests {
         let theme = crate::theme::get();
         let src = "before\n\n![The south elevation](a.png)\n*its caption*\n\n![gone](missing.png)\n\nafter\n";
         let size = |url: &str| (url == "a.png").then_some((200.0, 120.0));
-        let (text, spans, images) = md_layout_reading_with_images(&theme, src, &size);
+        let (text, spans, images, _) = md_layout_reading_with_images(&theme, src, &size);
         let lines: Vec<&str> = text.split('\n').collect();
         assert_eq!(images.len(), 1, "{images:?}");
         let (line, url, w) = &images[0];

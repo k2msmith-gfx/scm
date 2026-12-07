@@ -303,6 +303,12 @@ impl Session {
     /// editor leaves its mode, then an open menu closes, then a typing pane
     /// lets go of the keyboard. Answers whether anything took it.
     pub fn escape(&mut self) -> bool {
+        // A value's field open on a page (29-settings): Escape puts the old
+        // value back and that is all it does.
+        if crate::valuefield::active() {
+            self.call("(%value-edit-cancel)");
+            return true;
+        }
         let typing = app::typing();
         // A terminal's program gets Escape, as every other key (D4): vi in a
         // terminal needs it. C-x o is how the keyboard leaves.
@@ -494,6 +500,34 @@ mod tests {
         assert_eq!(app::color("code-string"), Some(0x0012_3456));
         assert_eq!(app::color("editor-bg"), Some(crate::theme::Theme::default().editor_bg), "painted over :one-dark");
         assert_eq!(app::color("viewport-bg"), None);
+    }
+
+    /// The editor's own settings are a page whose values a click changes
+    /// (29-settings): the theme, the line numbers, vi keys. By verb here —
+    /// the click is the same call — and never the theme, whose setting
+    /// writes the user's ~/.config/edit/theme.scm.
+    #[test]
+    fn the_editors_settings_are_a_page_of_values_to_change() {
+        let mut s = Session::boot(None, &[]).expect("boots");
+        let page = |s: &mut Session| s.eval_to_string("(editor-settings-markdown)").unwrap();
+        let first = page(&mut s);
+        for said in ["](setting:theme)", "[absolute](setting:line-numbers)", "[on](setting:vi-keys)"] {
+            assert!(first.contains(said), "{said} is not on the page:\n{first}");
+        }
+        assert_eq!(s.eval_to_string("(equal? ((%state-ref (setting \"theme\") :choices)) (theme-names))").unwrap(), "#t");
+        s.call("(set-setting \"line-numbers\" :relative)");
+        assert_eq!(s.eval_to_string("*line-numbers*").unwrap(), ":relative");
+        s.call("(set-setting \"line-numbers\" \"off\")");
+        assert_eq!(s.eval_to_string("*line-numbers*").unwrap(), "#f");
+        s.call("(set-setting \"vi-keys\" \"off\")");
+        assert!(!crate::editorpane::vi_on());
+        let after = page(&mut s);
+        assert!(after.contains("[off](setting:line-numbers)") && after.contains("[off](setting:vi-keys)"), "{after}");
+        s.call("(begin (set-setting \"vi-keys\" #t) (set-setting \"line-numbers\" :absolute))");
+        assert!(crate::editorpane::vi_on());
+        // it opens as a page of its own
+        s.call("(view-editor-settings)");
+        assert_eq!(s.eval_to_string("(buffer-name (%editor-active-buffer 1))").unwrap(), "\"*editor-settings*\"");
     }
 
     /// The ghost from Scheme (docs/suggest-plan.md, G1): set, read back,

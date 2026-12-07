@@ -29,7 +29,7 @@ pub mod wake;
 pub mod watch;
 pub mod widget;
 
-pub use widget::{editorpane, framebuffer, termpane, text, textpane, video};
+pub use widget::{editorpane, framebuffer, termpane, text, textpane, valuefield, video};
 
 #[cfg(test)]
 mod layering;

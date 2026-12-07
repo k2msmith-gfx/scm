@@ -91,6 +91,12 @@
                              (go (string->keyword (if (string-prefix? ":" t) (substring t 1 (string-length t)) t)) #t))))
                        (map keyword->string (theme-names)))))
 
+;; The theme on the editor's settings page (29-settings): a menu of the
+;; registered themes, and the choice remembered as M-x load-theme's is.
+(define-setting "theme" :kind :choice :choices theme-names :label "theme"
+  :get (lambda () *theme*)
+  :set (lambda (name) (when (apply-theme name) (save-theme-choice name))))
+
 (define (themes-boot)
   ; After the bundled themes: the user's own, then the saved choice. A
   ; broken file says so in the transcript and the rest still load.

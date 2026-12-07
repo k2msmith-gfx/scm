@@ -5,4 +5,5 @@ pub mod framebuffer;
 pub mod text;
 pub mod termpane;
 pub mod textpane;
+pub mod valuefield;
 pub mod video;
