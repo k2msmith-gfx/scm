@@ -498,6 +498,9 @@ mod tests {
         assert_eq!(eval(&mut interp, "n"), Val::Int(8));
         eval(&mut interp, "(on-wheel 1 0 0 #f #t)");
         assert_eq!(eval(&mut interp, "n"), Val::Int(9), "ten steps stop at the most");
+        // an Option-wheel is the camera's in a host that has one: the field lets it by
+        eval(&mut interp, "(on-wheel -1 0 0 #t #f)");
+        assert_eq!(eval(&mut interp, "n"), Val::Int(9), "Option passes the field by");
         eval(&mut interp, "(on-escape)");
         assert_eq!(eval(&mut interp, "n"), Val::Int(7));
 
@@ -528,6 +531,12 @@ mod tests {
         assert_eq!(eval(&mut interp, "(list (menu-open?) (%state-ref *menu* :sel))"), eval(&mut interp, "(list #t 1)"));
         eval(&mut interp, r#"(on-key "down") (on-key "return")"#);
         assert_eq!(eval(&mut interp, "(list way (menu-open?))"), eval(&mut interp, "(list :z #f)"));
+        // j and k walk it as down and up do, and TAB takes the row as Return
+        eval(&mut interp, "(edit-value-at rect dir)");
+        eval(&mut interp, r#"(on-key "k") (on-key "k")"#);
+        assert_eq!(eval(&mut interp, "(%state-ref *menu* :sel)"), Val::Int(0), "k went up, and stopped at the top");
+        eval(&mut interp, r#"(on-key "j") (on-key "tab")"#);
+        assert_eq!(eval(&mut interp, "(list way (menu-open?))"), eval(&mut interp, "(list :y #f)"));
 
         // by name
         eval(&mut interp, r#"(define-setting "count" :kind :integer :min 1 :get (lambda () n) :set (lambda (v) (set! n v)))"#);
@@ -622,6 +631,33 @@ mod tests {
         assert_eq!(eval(&mut interp, "answer"), Val::Bool(false), "and ran nothing");
         eval(&mut interp, r#"(echo "saved " 3 " files")"#);
         assert_eq!(eval(&mut interp, "(%pane-row-text 7 (- (%pane-row-count 7) 1))"), Val::Str("saved 3 files".into()));
+        // M-x echoes the command it ran — unless the command said something
+        // itself, which is the line to keep (a tool's first instruction).
+        let last = "(%pane-row-text 7 (- (%pane-row-count 7) 1))";
+        eval(&mut interp, r#"(define (quiet-cmd) #f)
+                             (define (talking-cmd) (echo "pick point 1") #f)
+                             (execute-command) (on-text "quiet-cmd") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, last), Val::Str("quiet-cmd".into()));
+        eval(&mut interp, r#"(execute-command) (on-text "talking-cmd") (on-key "return")"#);
+        assert_eq!(eval(&mut interp, last), Val::Str("pick point 1".into()));
+        // TAB opens the completion menu, and a second TAB takes its row as
+        // Return does (it cycled until 2026-12-07)
+        eval(&mut interp, r#"(execute-command) (on-text "talking-c") (on-key "tab")"#);
+        assert_eq!(eval(&mut interp, "(and (%edit :comp) #t)"), Val::Bool(true), "the menu is up");
+        eval(&mut interp, r#"(on-key "tab")"#);
+        assert_eq!(eval(&mut interp, "(and (%edit :comp) #t)"), Val::Bool(false), "TAB took the row");
+        assert_eq!(eval(&mut interp, "(%edit :text)"), Val::Str("talking-cmd".into()));
+        eval(&mut interp, r#"(on-key "C-g")"#);
+        // C-j and C-k walk the menu, down and up — j and k are being typed
+        eval(&mut interp, r#"(define (pick-alpha) #f) (define (pick-beta) #f)
+                             (execute-command) (on-text "pick-") (on-key "tab")"#);
+        assert_eq!(eval(&mut interp, "(and (%edit :comp) (%comp :sel))"), Val::Int(0), "the menu is up");
+        eval(&mut interp, r#"(on-key "C-j")"#);
+        assert_eq!(eval(&mut interp, "(%comp :sel)"), Val::Int(1), "C-j went down");
+        eval(&mut interp, r#"(on-key "C-k")"#);
+        assert_eq!(eval(&mut interp, "(%comp :sel)"), Val::Int(0), "C-k went up");
+        assert_eq!(eval(&mut interp, "(%edit :text)"), Val::Str("pick-".into()), "and killed nothing");
+        eval(&mut interp, r#"(on-key "C-g")"#);
         // Buffers: a scratch is named, saved as a file, switched away from
         // and back by name, and killing the last one leaves a fresh scratch.
         let path = std::env::temp_dir().join(format!("edit-shell-test-{}.scm", std::process::id()));

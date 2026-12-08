@@ -315,15 +315,17 @@ selects the object it opens a menu for. Replaces ROLE's entry."
     (if *menu*
       (begin
         (let ((sel (%state-ref *menu* :sel)))
+          ; k and j as up and down, and TAB as Return: a menu has nothing
+          ; to type into, so a letter is free to move it (Kevin, 2026-12-07)
           (cond
-            ((equal? key "up")
+            ((member key '("up" "k"))
               (hash-table-set! *menu* :sel (max 0 (- sel 1)))
               (%overlay-select (%state-ref *menu* :sel)))
-            ((equal? key "down")
+            ((member key '("down" "j"))
               (hash-table-set! *menu* :sel
                 (min (- (length (%as-list (%state-ref *menu* :items))) 1) (+ sel 1)))
               (%overlay-select (%state-ref *menu* :sel)))
-            ((equal? key "return") (menu-run sel))
+            ((member key '("return" "tab")) (menu-run sel))
             (else (menu-close))))
         ; any other key dismisses (C-g, a stray letter, ...)
         #t)

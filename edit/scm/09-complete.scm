@@ -337,7 +337,7 @@ image's, for a .scm buffer). Says so, and answers #f, when there is none."
 (define (bind-editor-completion-keys)
   "(bind-editor-completion-keys)  ->  :editor
 
-The editor pane's completion-aware keys — return accepts, TAB takes a
+The editor pane's completion-aware keys — return and TAB accept, TAB takes a
 suggestion, completes or indents, S-TAB / up / down cycle, C-g closes, backspace narrows — over the
 plain ones (bind-editor-pane-keys), which they replace. Call it after that,
 once the pane exists."
@@ -366,7 +366,9 @@ once the pane exists."
         "tab"
         (%when-typing
           (lambda ()
-            (cond (*editor-comp* (editor-comp-move 1))
+            ; the menu up: TAB takes its row, as Return does (the
+            ; minibuffer's the same; up, down and S-TAB walk it)
+            (cond (*editor-comp* (editor-comp-accept))
               ; A suggestion showing: TAB takes it (28-suggest).
               ((*suggest-take*) #t)
               ; Mid-symbol while typing inserts: complete. Elsewhere
@@ -377,6 +379,19 @@ once the pane exists."
               (else (%editor-act (editor-pane-id) "indent")))))
         "editor-complete/indent")
       (list "S-tab" (%when-typing (lambda () (editor-comp-move -1))) "editor-comp-previous")
+      ; C-j and C-k walk the menu as down and up do — vi's j and k are
+      ; letters being typed while it is up. Without it C-k kills the line,
+      ; as (bind-editor-pane-keys) has it.
+      (list
+        "C-k"
+        (%when-typing
+          (lambda ()
+            (if *editor-comp*
+              (editor-comp-move -1)
+              (let ((killed (%editor-act (editor-pane-id) "kill-eol")))
+                (when killed (%set-clipboard killed))))))
+        "editor-kill-line/comp")
+      (list "C-j" (%when-typing (lambda () (and *editor-comp* (editor-comp-move 1) #t))) "editor-comp-next")
       (list
         "up"
         (%when-typing

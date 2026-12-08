@@ -511,13 +511,18 @@ open is kept first."
   (lambda () (and *value-edit* (begin (%value-edit-cancel) #t))))
 
 ;; The wheel, anywhere, while a field is open: a number is stepped, and any
-;; other field keeps what is under it from scrolling away.
+;; other field keeps what is under it from scrolling away. NOT WITH OPTION:
+;; that is the camera's chord in a host with one (ray's modeler, where
+;; Option and two fingers on a trackpad is the dolly), and the camera wins —
+;; it stepped the field instead (Kevin, 2026-12-07: "when focus is in chip,
+;; I can't use option-drag to move camera. camera should override").
 (add-handler
   *wheel-handlers*
   40
   :value-field
   (lambda (d x y alt shift)
     (and *value-edit*
+         (not alt)
          (begin
            (%value-edit-step (if (> d 0) 1 -1) shift)
            #t))))
@@ -635,6 +640,12 @@ a click changes."
   (and (string? href) (string-prefix? "setting:" href)
        (substring href 8 (string-length href))))
 
+(define (%in-link-rect? x y r)
+  "Is window point X, Y inside R, a link's (x y w h)?"
+  (match r
+    ((rx ry rw rh) (and (<= rx x (+ rx rw)) (<= ry y (+ ry rh))))
+    (_ #f)))
+
 ;; A click on a page's value. Above the editor's own handler (60), under the
 ;; open field's (90).
 (add-handler
@@ -651,7 +662,10 @@ a click changes."
              (%editor-act (editor-pane-id) "click" #f x y)
              (let* ((link (%editor-markdown-link (editor-pane-id)))
                     (name (and link (%setting-link-name (car link)))))
-               (and name (setting name)
+               ; ON the value's own text: a click below the page's last line
+               ; puts the cursor on that line, which was a link (vi keys), and
+               ; flipped it — a click to focus the page turned vi off
+               (and name (setting name) (%in-link-rect? x y (cddr link))
                     (begin
                       ; the field's typing comes through the editor's focus
                       (focus-scene-editor)

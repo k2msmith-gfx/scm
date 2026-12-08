@@ -49,8 +49,13 @@
 ; unless the host has its own (the modeler's is `readable`).
 (define *show-value* (lambda (x) (let ((p (open-output-string))) (write x p) (get-output-string p))))
 
+; How many lines have been echoed: M-x asks whether the command it ran said
+; anything of its own (execute-command).
+(define *echo-count* 0)
+
 (define (echo . parts)
   "Show a message in the minibuffer's echo area (idle duty: latest line)."
+  (set! *echo-count* (+ *echo-count* 1))
   (%pane-append (mini-id) "normal" (apply string-append (map %describe-part parts))))
 ; The forward hook (01-handlers): code loading before this file (03-selection's
 ; display-lines defect echo) reach the minibuffer through *echo*.
@@ -284,7 +289,7 @@
 (define (files-lcp)
   "zsh's first-TAB for paths: extend the stem to the matches' longest
   common prefix; a unique directory descends, a unique file accepts.
-  True when it changed anything (else the caller menu-cycles)."
+  True when it changed anything (else the caller accepts the highlighted row)."
   (and *edit* (%edit :comp) (%comp :files)
        (let ((cands (%comp :cands)))
          (and (pair? cands)
@@ -380,6 +385,15 @@
   (let ((src (if idx (list-ref (%edit-history) idx) "")))
     (edit-set src (string-length src))))
 
+(define (edit-kill-or-comp-up)
+  "C-k: with the completion menu up, the row above (vi's k, which is a
+  letter being typed here); else kill to the end of the line."
+  (if (%edit :comp) (comp-move -1) (edit-kill-to-end)))
+
+(define (edit-comp-down)
+  "C-j: with the completion menu up, the row below (vi's j)."
+  (if (%edit :comp) (comp-move 1) #f))
+
 (define (edit-up)
   (if (%edit :comp)
     (comp-move -1)
@@ -418,8 +432,12 @@
 
 (define (edit-tab-complete)
   (if (%edit :comp)
-    ; zsh: TAB extends/descends while it can, then menu-cycles.
-    (if (%comp :files) (if (files-lcp) #f (comp-move 1)) (comp-move 1))
+    ; With the menu up TAB TAKES THE HIGHLIGHTED ROW, as Return does — Up and
+    ; Down are how the menu is walked (Kevin, 2026-12-07: "in completion
+    ; menu, can <tab> function like <return>"; it cycled, zsh's way). A path
+    ; still extends to what its matches share first, and a directory
+    ; descends: Tab then continues inside it.
+    (if (and (%comp :files) (files-lcp)) #f (comp-accept))
     (comp-open (if (in-string?) :files (or (%edit :source) :symbols)) #f)))
 
 (define (edit-return)
@@ -543,8 +561,13 @@
       (set! line (string-trim-both line))
       (unless (equal? line "")
         (guard (e (#t (echo "M-x " line " error: " (if (string? e) e (*show-value* e)))))
-          (let ((r (eval-string (string-append "(" line ")"))))
-            (echo line (if r (string-append " => " (*show-value* r)) ""))))))
+          ; A command that says something of its own keeps the line: a tool
+          ; that echoes its first step ("pick point 1 in the PHOTOGRAPH") had
+          ; it replaced by its own name (ray's tool walk, 2026-12-07).
+          (let* ((said *echo-count*)
+                 (r (eval-string (string-append "(" line ")"))))
+            (when (= said *echo-count*)
+              (echo line (if r (string-append " => " (*show-value* r)) "")))))))
     :commands))
 
 ; ── Kernel hooks ───────────────────────────────────────────────────────────
@@ -665,7 +688,10 @@ that keeps newlines. Call it once the pane exists."
         (list "end" edit-line-end)
         (list "C-a" edit-line-start)
         (list "C-e" edit-line-end)
-        (list "C-k" edit-kill-to-end)
+        ; with the completion menu up, C-j and C-k walk it, down and up —
+        ; vi's j and k, which are letters here, being typed
+        (list "C-k" edit-kill-or-comp-up)
+        (list "C-j" edit-comp-down)
         (list "C-y" paste)
         (list "s-v" paste)
         ; C-v pastes here too (user call 2026-09-14). Emacs reserves it
