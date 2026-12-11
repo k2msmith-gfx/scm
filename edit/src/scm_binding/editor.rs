@@ -463,6 +463,31 @@ prim! {
 }
 
 prim! {
+    /// `(%files-watch paths)` — the files the tree lists now, watched for a
+    /// change on disk (`crate::watch::tree_show`).
+    "%files-watch", fn files_watch_prim(paths: textv) {
+        crate::watch::tree_show(paths);
+        Out::Nil
+    }
+}
+
+prim! {
+    /// `(%files-stale)` → the files the tree lists that changed on disk
+    /// since the editor last loaded, saved or reloaded them, sorted.
+    "%files-stale", fn files_stale_prim() {
+        Out::rows(crate::watch::tree_stale().into_iter().map(Out::Text))
+    }
+}
+
+prim! {
+    /// `(%files-seen path)` — PATH is as the editor has it now: not stale.
+    "%files-seen", fn files_seen_prim(path: text) {
+        crate::watch::tree_seen(&path);
+        Out::Nil
+    }
+}
+
+prim! {
     /// `(%buffer-name id buf)` → `buf`'s modeline display name, or nil.
     "%buffer-name", fn buffer_name_prim(id: num, buf: num) {
         let id = id as u32;
@@ -883,6 +908,9 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         buffer_path_prim::install(interp)?,
         buffer_set_path_prim::install(interp)?,
         watch_take_prim::install(interp)?,
+        files_watch_prim::install(interp)?,
+        files_stale_prim::install(interp)?,
+        files_seen_prim::install(interp)?,
         buffer_name_prim::install(interp)?,
         buffer_set_name_prim::install(interp)?,
         buffer_tag_prim::install(interp)?,

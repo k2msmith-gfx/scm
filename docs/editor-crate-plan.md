@@ -1037,6 +1037,22 @@ and collapse all.
   standalone without ray), `%pane-row-at`, `%show-files`.
 - `the_file_tree_shows_the_checkout_and_opens_files` holds it against a
   temporary git checkout.
+- **Changed on disk** (2026-12-10). Kevin: "if a file changes on disk, the
+  color of the file name in the outliner changes to another color until you
+  load it into the editor". Each layout hands the watch thread
+  (`watch.rs`, the same one-second stat poll that reloads open buffers) the
+  files the tree lists (`%files-watch`). A file that moves from how the
+  editor last had it is stale and drawn in the theme's `text-warning` ink
+  (textpane's new `warning` style). It stays stale until a buffer visits it,
+  saves it or reloads it (`%files-seen`, which `files-changed-on-disk` calls
+  for a clean buffer, so an open file that reloads and the editor's own
+  saves are never marked). A buffer with unsaved edits is not reloaded, so
+  its file stays marked until `:e!`. A file the tree lists for the first
+  time is stale when it changed after the tree began, so a change inside a
+  closed folder shows once the folder opens. `files-restyle!` is the last
+  of `*wake-hooks*` and redraws only the rows whose mark changed. Tests:
+  `the_tree_marks_a_file_changed_on_disk_until_it_is_opened`, and
+  watch's `a_listed_file_that_changes_is_stale_until_seen`.
 
 **The standalone in use (2026-11-13/14).** What Kevin asked for while using
 `edit` every day, in the order it landed. Each is a commit of its own, named

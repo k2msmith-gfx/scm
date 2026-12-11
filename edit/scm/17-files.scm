@@ -6,6 +6,8 @@
 ;## mark cells the host paints its icon over — a folder, braces for source,
 ;## a picture, a page — which the text pane draws, with the indent guides,
 ;## in any host (edit's textpane.rs, for a proportional list pane).
+;## A file that changes on disk is drawn in the theme's warning ink until it
+;## is loaded into the editor (Kevin, 2026-12-10).
 
 ; What the HOST supplies, as FORWARD HOOKS:
 ;   *files-pane*    the pane the tree shows in, or #f (the standalone's left
@@ -125,14 +127,65 @@
                              ((equal? (car (vector-ref *files-rows* i)) was) i)
                              (else (loop (+ i 1))))))
             (min *files-sel* (max 0 (- (vector-length *files-rows*) 1)))))
+      (files-watch-rows!)
       (%pane-clear id)
       (let loop ((i 0))
         (when (< i (vector-length *files-rows*))
-          (%pane-append id (if (= i *files-sel*) "accent" (if (zero? i) "dim" "normal"))
-                        (files-row-text (vector-ref *files-rows* i)))
+          (%pane-append id (files-row-style i) (files-row-text (vector-ref *files-rows* i)))
           (loop (+ i 1))))
       (%pane-scroll id top)
       (%pane-reveal-row id *files-sel*))))
+
+; ── Changed on disk ────────────────────────────────────────────────────────
+; The tree hands the watch thread the files it lists (edit's watch.rs, the
+; same second's poll that reloads an open buffer). One that moves from how
+; the editor last had it is STALE until a buffer visits it, saves it or
+; reloads it — the moment it is loaded. A buffer with unsaved edits is not
+; reloaded, so its file stays marked until :e! takes it.
+
+(define *files-stale* (make-hash-table equal?))   ; stale path → #t
+
+(define (files-row-style i)
+  (cond ((= i *files-sel*) "accent")
+        ((zero? i) "dim")
+        ((hash-table-ref/default *files-stale* (car (vector-ref *files-rows* i)) #f) "warning")
+        (else "normal")))
+
+(define (files-watch-rows!)
+  (%files-watch (let loop ((i (- (vector-length *files-rows*) 1)) (acc '()))
+                  (if (< i 0)
+                    acc
+                    (loop (- i 1)
+                          (match (vector-ref *files-rows* i)
+                            ((path #f depth) (cons path acc))
+                            (_ acc))))))
+  (files-take-stale!))
+
+(define (files-take-stale!)
+  ; The stale set from the watch; the paths whose mark changed.
+  (let ((now (make-hash-table equal?)) (moved '()))
+    (for-each (lambda (p) (hash-table-set! now p #t)) (%files-stale))
+    (hash-table-walk now (lambda (p _) (unless (hash-table-ref/default *files-stale* p #f) (set! moved (cons p moved)))))
+    (hash-table-walk *files-stale* (lambda (p _) (unless (hash-table-ref/default now p #f) (set! moved (cons p moved)))))
+    (set! *files-stale* now)
+    moved))
+
+(define (files-restyle!)
+  "Draw again the rows whose file was marked or unmarked since the last
+  look — on every wake, after the open buffers have taken their files."
+  (let ((id (*files-pane*)))
+    (when (and id *files-root*)
+      (let ((moved (files-take-stale!)))
+        (unless (null? moved)
+          (let loop ((i 0))
+            (when (< i (vector-length *files-rows*))
+              (when (member (car (vector-ref *files-rows* i)) moved)
+                (%pane-set-row id i (files-row-style i) (files-row-text (vector-ref *files-rows* i))))
+              (loop (+ i 1)))))))))
+
+; Last of the wake's hooks: files-changed-on-disk (05-buffers) has seen
+; what the open buffers reloaded by then.
+(set! *wake-hooks* (append *wake-hooks* (list files-restyle!)))
 
 (define (files-selected)
   (and (< *files-sel* (vector-length *files-rows*)) (car (vector-ref *files-rows* *files-sel*))))
@@ -141,9 +194,9 @@
   (let ((id (*files-pane*)) (n (vector-length *files-rows*)))
     (when (and id (positive? n))
       (let ((old *files-sel*) (new (max 0 (min i (- n 1)))))
-        (%pane-set-row id old (if (zero? old) "dim" "normal") (files-row-text (vector-ref *files-rows* old)))
         (set! *files-sel* new)
-        (%pane-set-row id new "accent" (files-row-text (vector-ref *files-rows* new)))
+        (%pane-set-row id old (files-row-style old) (files-row-text (vector-ref *files-rows* old)))
+        (%pane-set-row id new (files-row-style new) (files-row-text (vector-ref *files-rows* new)))
         (%pane-reveal-row id new)))))
 
 ; ── Commands ───────────────────────────────────────────────────────────────

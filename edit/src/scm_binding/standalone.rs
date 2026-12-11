@@ -1726,6 +1726,72 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A file the tree lists that changes on disk is drawn in the warning
+    /// ink until it is loaded into the editor; a file a buffer has open
+    /// follows its file and is never marked, nor is one the editor saves
+    /// (Kevin, 2026-12-10).
+    #[test]
+    fn the_tree_marks_a_file_changed_on_disk_until_it_is_opened() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success())
+        };
+        let dir = std::env::temp_dir().join(format!("edit-files-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        for f in ["a.scm", "b.scm", "sub/c.scm"] {
+            std::fs::write(dir.join(f), "(f)\n").unwrap();
+        }
+        if !git(&dir, &["init", "-q"]) {
+            eprintln!("git is not on the PATH: skipped");
+            return;
+        }
+        let root = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        app::resize(1000, 700, 1.0);
+        let mut s = Session::boot(None, &[format!("{root}/a.scm")]).expect("boot");
+        // Rows: the root, sub, a.scm, b.scm. a.scm is open and selected.
+        // Each row's ink, with the selection on the root, out of the way:
+        // the tree follows the buffer on screen.
+        let style = |s: &mut Session, i: usize| {
+            s.call("(files-select! 0)");
+            s.eval_to_string(&format!("(%pane-row-style 4 {i})")).unwrap()
+        };
+        let changed_on_disk = |s: &mut Session, f: &str, text: &str| {
+            std::fs::write(dir.join(f), text).unwrap();
+            crate::watch::scan();
+            s.poll();
+        };
+        assert_eq!(style(&mut s, 3), "\"normal\"");
+
+        changed_on_disk(&mut s, "b.scm", "(b)\n");
+        assert_eq!(style(&mut s, 3), "\"warning\"", "changed on disk, not open");
+        // Selected it is the selection; off it again, still marked.
+        s.call("(files-select! 3)");
+        assert_eq!(s.eval_to_string("(%pane-row-style 4 3)").unwrap(), "\"accent\"");
+        assert_eq!(style(&mut s, 3), "\"warning\"");
+
+        // The open file follows its file and is not marked; nor is a save.
+        changed_on_disk(&mut s, "a.scm", "(a)\n");
+        assert_eq!(crate::editorpane::text(app::EDITOR), "(a)\n");
+        assert_eq!(style(&mut s, 2), "\"normal\"", "an open buffer reloads it");
+        s.call("(focus-scene-editor) (%editor-replace 1 0 0 0 0 \"x\") (save-buffer)");
+        crate::watch::scan();
+        s.poll();
+        assert_eq!(std::fs::read_to_string(dir.join("a.scm")).unwrap(), "x(a)\n");
+        assert_eq!(style(&mut s, 2), "\"normal\"", "the editor's own save");
+
+        // A change inside a closed folder shows when it opens.
+        changed_on_disk(&mut s, "sub/c.scm", "(c)\n");
+        s.call("(files-select! 1) (files-expand)");
+        assert_eq!(style(&mut s, 2), "\"warning\"", "sub/c.scm, listed since the tree began");
+
+        // Opened, it is the editor's: the mark goes.
+        s.call("(files-select! 4) (files-activate)");
+        assert_eq!(s.eval_to_string("(buffer-path (%editor-active-buffer 1))").unwrap(), format!("\"{root}/b.scm\""));
+        assert_eq!(style(&mut s, 4), "\"normal\"", "loaded into the editor");
+        assert_eq!(style(&mut s, 2), "\"warning\"", "the other stays marked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The delete key in the tree deletes the selected file from the disk,
     /// and only once the prompt is answered y; a folder and the root are
     /// refused (Kevin, 2026-12-01).

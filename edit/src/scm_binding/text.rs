@@ -16,7 +16,7 @@
 
 prim! {
     /// `(%pane-append id style text)` — append transcript lines (split on
-    /// newlines). Styles: "normal", "dim", "accent", "error".
+    /// newlines). Styles: "normal", "dim", "accent", "error", "warning".
     "%pane-append", fn pane_append(id: num, style: text, text: opt_text) {
         let style = crate::textpane::Style::parse(&style)
             .unwrap_or(crate::textpane::Style::Normal);

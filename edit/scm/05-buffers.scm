@@ -673,9 +673,13 @@ acts only while the editor holds typing. Call it once the pane exists."
                     ((and row (positive? (cadr row)))
                       (echo (%text (buffer-name buf)) " changed on disk, and has unsaved edits — not reloaded."
                             " :e! takes the file's version; C-x C-s keeps yours."))
-                    ((reload-buffer-from-disk buf path)
-                      (set! reloaded (cons buf reloaded))
-                      (echo "↻ reloaded " (%text (buffer-name buf)) ": it changed on disk"))))))
+                    (else
+                      (when (reload-buffer-from-disk buf path)
+                        (set! reloaded (cons buf reloaded))
+                        (echo "↻ reloaded " (%text (buffer-name buf)) ": it changed on disk"))
+                      ; The buffer is the file now -- a save of its own
+                      ; comes this way too -- so the tree does not mark it.
+                      (%files-seen path))))))
         (%watch-take))
       (unless (null? reloaded) (*buffers-changed*)))
     (reverse reloaded)))

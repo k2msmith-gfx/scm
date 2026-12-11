@@ -58,6 +58,9 @@ pub enum Style {
     /// Emphasized: echoed input, prompts.
     Accent,
     Error,
+    /// The theme's warning ink: a file the tree lists that changed on disk
+    /// since the editor last had it.
+    Warning,
     /// Lisp source: drawn token by token in the editor's code palette
     /// (parens dim, keywords, strings, numbers, the head symbol of a form)
     /// — the agent pane's replies (Kevin, 2026-09-22: "format lisp output
@@ -86,6 +89,7 @@ impl Style {
             "dim" => Some(Self::Dim),
             "accent" => Some(Self::Accent),
             "error" => Some(Self::Error),
+            "warning" => Some(Self::Warning),
             "code" => Some(Self::Code),
             "block" => Some(Self::Block),
             "block-code" => Some(Self::BlockCode),
@@ -104,6 +108,7 @@ impl Style {
             Self::Dim => "dim",
             Self::Accent => "accent",
             Self::Error => "error",
+            Self::Warning => "warning",
             Self::Code => "code",
             Self::Block => "block",
             Self::BlockCode => "block-code",
@@ -130,6 +135,7 @@ impl Style {
             Self::Dim | Self::BlockHead => theme.text_dim,
             Self::Accent => theme.text_accent,
             Self::Error => theme.text_error,
+            Self::Warning => theme.text_warning,
         }
     }
 }
