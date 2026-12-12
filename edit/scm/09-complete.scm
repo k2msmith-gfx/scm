@@ -407,6 +407,7 @@ once the pane exists."
         (%when-typing
           (lambda ()
             (*suggest-dismiss*)
+            (echo-clear)
             (if *editor-comp* (editor-comp-cancel) (%editor-act (editor-pane-id) "escape"))))
         "editor-comp-cancel/deselect")
       (list

@@ -108,3 +108,84 @@
             (list-sort string<? (or (guard (_ (#t #f)) (%os-dir dir)) '())))
   (let ((saved (expand-home *theme-file*)))
     (when (file-exists? saved) (try saved))))
+
+; ── The themes page ────────────────────────────────────────────────────────
+; Kevin, 2026-12-12: "have view-themes command to bring up a themes .md page
+; with a screenshot example of each theme. allow user to select and change
+; theme from this page". Each theme's picture is the window as it stood
+; when the page was asked for, drawn in that theme (%snapshot) — your own
+; code in each — and "use this theme" under it is a link: a click applies
+; it and remembers it, as M-x load-theme does.
+
+(define *theme-shots* '())        ; ((name . png) …): the page's pictures
+
+(define (theme-shots!)
+  ; The window in every theme, the one in force put back after.
+  (let ((was *theme*))
+    (set! *theme-shots*
+      (guard (e (#t (echo "view-themes: no pictures — " (if (string? e) e (*show-value* e))) '()))
+        (dynamic-wind
+          (lambda () #f)
+          (lambda ()
+            (map (lambda (n)
+                   (apply-theme n)
+                   (cons n (%snapshot (keyword->string n))))
+                 (theme-names)))
+          (lambda () (apply-theme was)))))))
+
+(define (themes-markdown)
+  "The themes page: each registered theme, its line, its picture, and a
+link that applies it (view-themes)."
+  (apply string-append
+    "# Themes\n\n"
+    "Click **use this theme** under a picture to change to it; edit opens in it next time too. "
+    "Each picture is the window as it was when you asked for this page. "
+    "Your own themes go in `~/.config/edit/themes/` (see `define-theme`).\n\n"
+    (map (lambda (n)
+           (let ((doc (cadr (assq n *themes*)))
+                 (shot (assq n *theme-shots*)))
+             (string-append
+               "## " (keyword->string n) (if (eq? n *theme*) " — in use" "") "\n\n"
+               doc "\n\n"
+               (if shot (string-append "![" (keyword->string n) "](" (cdr shot) ")\n\n") "")
+               (if (eq? n *theme*)
+                 "*the theme in use*\n\n"
+                 (string-append "[use this theme](theme:" (keyword->string n) ")\n\n")))))
+         (theme-names))))
+
+(define (view-themes)
+  "Show every colour theme as a page in the editor: a picture of the window
+in each, and a link under it — click \"use this theme\" to change to it and
+keep it (as M-x load-theme does)."
+  ; Asked again from the page itself, keep the pictures: they would be of
+  ; the page.
+  (unless (and (pair? *theme-shots*) (equal? (buffer-path (%editor-active-buffer (editor-pane-id))) "*themes*"))
+    (theme-shots!))
+  (show-settings-page "*themes*" themes-markdown)
+  (echo "themes — click \"use this theme\" under one to change to it"))
+
+(define (%theme-link-name href)
+  (and (string? href) (string-prefix? "theme:" href)
+       (string->keyword (substring href 6 (string-length href)))))
+
+;; A click on a "use this theme" link (beside the settings pages' own, 70).
+(add-handler
+  *click-handlers*
+  71
+  :theme-click
+  (lambda (x y shift)
+    (let ((hit (%pane-at x y)))
+      (and (not (menu-open?)) hit (equal? (cadr hit) "editor")
+           (= 1 (%editor-markdown? (editor-pane-id)))
+           (equal? (buffer-path (%editor-active-buffer (editor-pane-id))) "*themes*")
+           (begin
+             (%editor-act (editor-pane-id) "click" #f x y)
+             (let* ((link (%editor-markdown-link (editor-pane-id)))
+                    (name (and link (%theme-link-name (car link)))))
+               (and name (assq name *themes*) (%in-link-rect? x y (cddr link))
+                    (begin
+                      (apply-theme name)
+                      (save-theme-choice name)
+                      (%refresh-setting-pages)
+                      (echo "theme " (keyword->string name) " — " (cadr (assq name *themes*)))
+                      #t))))))))

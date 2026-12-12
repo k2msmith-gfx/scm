@@ -1287,6 +1287,14 @@ done, and the conversation is still there to go on with."
               (begin (set! *focus-held* #t) (%hold-typing id) (edit-sync))
               (edit-start id (agent-prompt-now) agent-submit :history (lambda () *agent-history*)))))))
 
+(define (agent-copy)
+  "Copy the agent pane's selection — or, with none, its input line — to
+  the clipboard: Cmd-C there, and Copy on its menu. Drag to select."
+  (let* ((id (agent-id)) (s (and id (%pane-selection id))))
+    (cond (s (%set-clipboard s) (%pane-clear-selection id) (echo "copied " (string-length s) " chars") s)
+          ((and id (%editing-pane? id)) (edit-copy-line) (%edit :text))
+          (else (echo "nothing selected — drag to select") #f))))
+
 (define (agent-paste)
   "Paste the clipboard into the agent's input — Cmd-V / C-y there. The
   input is one line of English, so newlines become spaces."
@@ -1326,6 +1334,7 @@ transcript. Call it once the host's agent pane exists."
   (%bind-labelled :agent
     (list
       (list "C-l" new-conversation "new-conversation")
+      (list "s-c" agent-copy "agent-copy")
       (list "pageup" (lambda () (%pane-scroll (agent-id) 8)) "scroll-back")
       (list "pagedown" (lambda () (%pane-scroll (agent-id) -8)) "scroll-forward")))
   :agent)
@@ -1340,4 +1349,5 @@ transcript. Call it once the host's agent pane exists."
   :agent
   (list (list "New conversation" new-conversation "C-l")
         (list "Interrupt" agent-interrupt "Esc")
+        (list "Copy" agent-copy "s-c")
         (list "Paste" agent-paste "s-v")))

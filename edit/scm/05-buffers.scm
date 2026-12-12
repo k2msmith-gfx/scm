@@ -398,7 +398,8 @@ acts only while the editor holds typing. Call it once the pane exists."
       ; its unshifted character): M-. and M-, are find-definition and back.
       (list "M-S-," (eact "buffer-start") "editor-buffer-start")
       (list "M-S-." (eact "buffer-end") "editor-buffer-end")
-      (list "C-g" (eact "escape") "editor-deselect")
+      ; C-g also clears the echo area (echo-clear).
+      (list "C-g" (%when-typing (lambda () (echo-clear) (%editor-act (editor-pane-id) "escape"))) "editor-deselect")
       (list
         "C-k"
         (%when-typing

@@ -16,6 +16,17 @@
 //! had it — when a buffer last visited, saved or reloaded it (`tree_seen`),
 //! else when the tree first listed it — is STALE, and the tree draws it in the
 //! theme's warning ink until it is opened (Kevin, 2026-12-10).
+//!
+//! **And its folders** (Kevin, 2026-12-12). The tree tells it the folders
+//! it lists too (`tree_show_dirs`), open and closed. An OPEN folder's own
+//! stamp moves when an entry is made, removed or renamed in it: the host is
+//! told to list the tree again (`tree_relist`), so a new file shows without
+//! a refresh. A CLOSED one is stamped by what is under it — the newest time
+//! and the count of entries, from a walk of at most [`DEEP`] of them — and
+//! when that moves the folder is marked changed INSIDE until it is opened.
+//! A file or folder the tree lists for the first time that was CREATED
+//! since the tree began is NEW (`tree_new`), until a buffer has the file or
+//! the folder is opened.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, Once};
@@ -74,7 +85,8 @@ pub(crate) fn scan() -> bool {
     // The tree first: a file a buffer visits that moves between the two
     // looks is then reloaded and seen, never left marked.
     let tree = tree_scan();
-    scan_watched() || tree
+    let dirs = dirs_scan();
+    scan_watched() || tree || dirs
 }
 
 fn scan_watched() -> bool {
@@ -122,6 +134,61 @@ struct Tree {
     shown: HashMap<ThreadId, Vec<String>>,
     base: HashMap<String, Stamp>,
     stale: HashSet<String>,
+    /// Per host, the folders listed: (path, open?).
+    dirs: HashMap<ThreadId, Vec<(String, bool)>>,
+    /// A listed folder's stamp: its own while open, what is under it while
+    /// closed (`deep_stamp`), keyed by both.
+    dir_base: HashMap<(String, bool), Stamp>,
+    /// Hosts with an open folder whose entries changed: list again.
+    relist: HashSet<ThreadId>,
+    /// Closed folders with something changed under them.
+    inside: HashSet<String>,
+    /// Files and folders made since the tree began, not yet opened.
+    new: HashSet<String>,
+    /// Every path any tree has listed: only a path first listed can be new.
+    ever: HashSet<String>,
+}
+
+/// How many entries under a closed folder its stamp looks at, nearest
+/// first: a folder with more is watched only that far down.
+pub const DEEP: usize = 2000;
+
+/// What is under DIR: its entries' count and the newest modification time
+/// among them and DIR itself, over at most [`DEEP`] entries, breadth first,
+/// dotfiles skipped.
+fn deep_stamp(dir: &str) -> Stamp {
+    let mut newest = std::fs::metadata(dir).ok()?.modified().ok()?;
+    let mut count = 0u64;
+    let mut queue = std::collections::VecDeque::from([std::path::PathBuf::from(dir)]);
+    while let Some(d) = queue.pop_front() {
+        let Ok(rd) = std::fs::read_dir(&d) else { continue };
+        let mut entries: Vec<_> = rd.flatten().filter(|e| !e.file_name().to_string_lossy().starts_with('.')).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for e in entries {
+            if count as usize >= DEEP {
+                return Some((count, newest));
+            }
+            count += 1;
+            let Ok(md) = std::fs::symlink_metadata(e.path()) else { continue };
+            if let Ok(t) = md.modified() {
+                newest = newest.max(t);
+            }
+            if md.is_dir() {
+                queue.push_back(e.path());
+            }
+        }
+    }
+    Some((count, newest))
+}
+
+fn dir_stamp(path: &str, open: bool) -> Stamp {
+    if open { stamp(path) } else { deep_stamp(path) }
+}
+
+/// Was PATH made after `began`? By its creation time, where the system
+/// keeps one; never, where it does not.
+fn made_since(path: &str, began: SystemTime) -> bool {
+    std::fs::metadata(path).and_then(|m| m.created()).is_ok_and(|at| at > began)
 }
 
 static TREE: LazyLock<Mutex<Tree>> = LazyLock::new(Mutex::default);
@@ -143,25 +210,137 @@ pub fn tree_show(paths: Vec<String>) {
         for p in &paths {
             if !t.base.contains_key(p) {
                 let now = stamp(p);
-                if now.is_some_and(|(_, at)| at > began) {
+                if !t.ever.contains(p) && made_since(p, began) {
+                    t.new.insert(p.clone());
+                } else if now.is_some_and(|(_, at)| at > began) {
                     t.stale.insert(p.clone());
                 }
                 t.base.insert(p.clone(), now);
             }
+            t.ever.insert(p.clone());
         }
         t.shown.insert(std::thread::current().id(), paths);
     }
     start();
 }
 
-/// PATH as the editor has it now: loaded, saved or reloaded. Not stale.
+/// PATH as the editor has it now: loaded, saved or reloaded. Not stale,
+/// nor new.
 pub fn tree_seen(path: &str) {
     let real = std::fs::canonicalize(path).ok().map(|p| p.to_string_lossy().into_owned());
     let mut t = TREE.lock().unwrap();
     for p in std::iter::once(path).chain(real.as_deref()) {
         t.stale.remove(p);
+        t.new.remove(p);
+        t.ever.insert(p.to_string());
         t.base.insert(p.to_string(), stamp(p));
     }
+}
+
+/// The folders the calling host's tree lists now, OPEN and CLOSED, in
+/// place of those it listed. A folder listed as it was keeps its stamp; one
+/// that opened or closed is stamped afresh, and opening one takes its
+/// marks (changed inside, new). A closed folder never listed before is
+/// changed inside when something under it is newer than the tree.
+pub fn tree_show_dirs(open: Vec<String>, closed: Vec<String>) {
+    let began = START.with(|s| *s);
+    let me = std::thread::current().id();
+    let listed: Vec<(String, bool)> = open.into_iter().map(|p| (p, true)).chain(closed.into_iter().map(|p| (p, false))).collect();
+    {
+        let mut t = TREE.lock().unwrap();
+        let before: HashSet<(String, bool)> = t.dirs.get(&me).map(|v| v.iter().cloned().collect()).unwrap_or_default();
+        for (p, is_open) in &listed {
+            let key = (p.clone(), *is_open);
+            let first = !t.ever.contains(p);
+            if first && made_since(p, began) {
+                t.new.insert(p.clone());
+            }
+            if *is_open {
+                t.inside.remove(p);
+                t.new.remove(p);
+            }
+            if !before.contains(&key) || !t.dir_base.contains_key(&key) {
+                let now = dir_stamp(p, *is_open);
+                if first && !*is_open && now.is_some_and(|(_, at)| at > began) && !t.new.contains(p) {
+                    t.inside.insert(p.clone());
+                }
+                t.dir_base.insert(key, now);
+            }
+            t.ever.insert(p.clone());
+        }
+        t.dirs.insert(me, listed);
+    }
+    start();
+}
+
+/// Has an open folder of the calling host's tree changed its entries since
+/// the last ask? Asked once: the answer clears.
+pub fn tree_relist() -> bool {
+    TREE.lock().unwrap().relist.remove(&std::thread::current().id())
+}
+
+/// The listed files and folders of the calling host's tree that are new,
+/// sorted.
+pub fn tree_new() -> Vec<String> {
+    let t = TREE.lock().unwrap();
+    let me = std::thread::current().id();
+    let mut v: Vec<String> = t.new.iter().filter(|p| listed_by(&t, me, p)).cloned().collect();
+    v.sort();
+    v
+}
+
+/// The closed folders of the calling host's tree with something changed
+/// under them, sorted.
+pub fn tree_inside() -> Vec<String> {
+    let t = TREE.lock().unwrap();
+    let me = std::thread::current().id();
+    let mut v: Vec<String> = t.inside.iter().filter(|p| listed_by(&t, me, p)).cloned().collect();
+    v.sort();
+    v
+}
+
+fn listed_by(t: &Tree, me: ThreadId, p: &str) -> bool {
+    t.shown.get(&me).is_some_and(|v| v.iter().any(|q| q == p)) || t.dirs.get(&me).is_some_and(|v| v.iter().any(|(q, _)| q == p))
+}
+
+/// Stamp every listed folder; an open one that moved asks its hosts to
+/// list again, a closed one is marked changed inside. True when any did.
+fn dirs_scan() -> bool {
+    let look: Vec<((String, bool), Stamp)> = {
+        let t = TREE.lock().unwrap();
+        let listed: HashSet<&(String, bool)> = t.dirs.values().flatten().collect();
+        listed
+            .into_iter()
+            .filter(|(p, open)| *open || !t.inside.contains(p))
+            .map(|k| (k.clone(), t.dir_base.get(k).cloned().flatten()))
+            .collect()
+    };
+    let moved: Vec<((String, bool), Stamp)> = look
+        .into_iter()
+        .filter_map(|(k, was)| {
+            let now = dir_stamp(&k.0, k.1);
+            (now != was).then_some((k, now))
+        })
+        .collect();
+    if moved.is_empty() {
+        return false;
+    }
+    let mut t = TREE.lock().unwrap();
+    let mut any = false;
+    for (key, now) in moved {
+        t.dir_base.insert(key.clone(), now);
+        let (p, open) = key;
+        if open {
+            let hosts: Vec<ThreadId> =
+                t.dirs.iter().filter(|(_, v)| v.iter().any(|(q, o)| *q == p && *o)).map(|(h, _)| *h).collect();
+            for h in hosts {
+                any |= t.relist.insert(h);
+            }
+        } else {
+            any |= t.inside.insert(p);
+        }
+    }
+    any
 }
 
 /// The files the calling host's tree lists that are stale, sorted.

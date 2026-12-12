@@ -1730,6 +1730,12 @@ mod sbcl_tests {
             s.key("return");
             assert!(s.settle(30.0), "SBCL answers {text}");
         };
+        // One key at an empty prompt in a break: a command, no RET.
+        let stroke = |s: &mut super::super::standalone::Session, key: &str| {
+            s.call("(%pane-clear 2)");
+            s.text(key);
+            assert!(s.settle(30.0), "SBCL answers {key}");
+        };
         let has = |want: &str| transcript().iter().any(|l| l == want);
         // A call's locals reach the error pane.
         s.call("(%editor-goto-line 1 0) (eval-defun) (%editor-goto-line 1 1) (eval-defun)");
@@ -1752,7 +1758,8 @@ mod sbcl_tests {
         assert!(has("error: The variable NOPE is unbound."), "{:?}", transcript());
         assert!(has("  1: [USE-VALUE] Use specified value."), "{:?}", transcript());
         s.call("(repl)");
-        line(&mut s, "1");
+        stroke(&mut s, "1");
+        assert!(has("CL-USER[1]> 1"), "the key shows as the line it stands for: {:?}", transcript());
         assert_eq!(prompt(&mut s), "\"USE-VALUE value> \"");
         line(&mut s, "(* 6 7)");
         assert!(has("=> 43"), "the original send's value: {:?}", transcript());
@@ -1760,19 +1767,34 @@ mod sbcl_tests {
         // CONTINUE after a cerror; out of a (break).
         line(&mut s, "(progn (cerror \"go on\" \"bad\") :went-on)");
         assert!(has("  0: [CONTINUE] go on"), "{:?}", transcript());
-        line(&mut s, "0");
+        // c is CONTINUE, wherever the break lists it.
+        stroke(&mut s, "c");
         assert!(has("=> :WENT-ON"), "{:?}", transcript());
         line(&mut s, "(progn (break \"look\") 7)");
         assert!(has("error: look"), "{:?}", transcript());
-        line(&mut s, "0");
+        // A line that starts with a command's key starts with a space.
+        line(&mut s, " (+ 1 1)");
+        assert!(has("=> 2"), "{:?}", transcript());
+        assert_eq!(prompt(&mut s), "\"CL-USER[1]> \"");
+        stroke(&mut s, "0");
         assert!(has("=> 7"), "{:?}", transcript());
         // An error inside a break is a second break; out of both.
         line(&mut s, "(car 5)");
         line(&mut s, "(car 6)");
         assert_eq!(prompt(&mut s), "\"CL-USER[2]> \"");
-        line(&mut s, ":abort");
+        stroke(&mut s, "a");
         assert_eq!(prompt(&mut s), "\"CL-USER[1]> \"");
         line(&mut s, ":abort");
+        assert_eq!(prompt(&mut s), "\"CL-USER> \"");
+        // Out of a break the keys are text again; q gives every send up.
+        s.call("(%pane-clear 2)");
+        s.text("a");
+        assert_eq!(s.eval_to_string("(%edit :text)").unwrap(), "\"a\"");
+        s.call("(edit-set \"\" 0)");
+        line(&mut s, "(car 5)");
+        line(&mut s, "(car 6)");
+        assert_eq!(prompt(&mut s), "\"CL-USER[2]> \"");
+        stroke(&mut s, "q");
         assert_eq!(prompt(&mut s), "\"CL-USER> \"");
         // An interrupted runaway is a break, not lost work: look, go on,
         // and give it up.
@@ -1791,7 +1813,6 @@ mod sbcl_tests {
         assert!(has("=> T"), "the work so far is there: {:?}", transcript());
         s.call("(%pane-clear 2)");
         s.text("0");
-        s.key("return");
         std::thread::sleep(Duration::from_millis(300));
         s.call("(remote-interrupt)");
         assert!(s.settle(30.0));

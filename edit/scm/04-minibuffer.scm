@@ -57,6 +57,12 @@
   "Show a message in the minibuffer's echo area (idle duty: latest line)."
   (set! *echo-count* (+ *echo-count* 1))
   (%pane-append (mini-id) "normal" (apply string-append (map %describe-part parts))))
+(define (echo-clear)
+  "Clear the echo area — what C-g does to it anywhere (Kevin, 2026-12-12:
+  \"ctrl-G should remove long error messages from status bar\"). Not while
+  the minibuffer holds a prompt: C-g there abandons the prompt."
+  (unless (%editing-pane? (mini-id)) (%pane-clear (mini-id))))
+
 ; The forward hook (01-handlers): code loading before this file (03-selection's
 ; display-lines defect echo) reach the minibuffer through *echo*.
 (set! *echo* (lambda (msg) (echo msg)))
@@ -481,6 +487,7 @@
   (*prompt-closed*))
 
 (define (edit-quit)
+  (unless (equal? (%edit :pane) (mini-id)) (echo-clear))
   (cond ((%edit :comp) (comp-close))
     ; The editor's own C-g first — the REPL's abandons a pending form (see
     ; edit-start's ON-QUIT) — then, in the MINIBUFFER, the prompt itself:

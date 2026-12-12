@@ -8,6 +8,12 @@
 ;## in any host (edit's textpane.rs, for a proportional list pane).
 ;## A file that changes on disk is drawn in the theme's warning ink until it
 ;## is loaded into the editor (Kevin, 2026-12-10).
+;## The tree follows the disk (Kevin, 2026-12-12): a file or folder made or
+;## removed in an open folder shows within the second, with no refresh; one
+;## made since the tree began is drawn NEW (the theme's green) until it is
+;## opened; a closed folder with something changed under it is drawn in the
+;## warning ink until it is opened. What git ignores shows, dimmed, unless
+;## i hides it.
 
 ; What the HOST supplies, as FORWARD HOOKS:
 ;   *files-pane*    the pane the tree shows in, or #f (the standalone's left
@@ -50,7 +56,7 @@
 (define *files-root* #f)                          ; the directory at the top
 (define *files-open* (make-hash-table equal?))    ; expanded folder → #t
 (define *files-ignored* (make-hash-table equal?)) ; ignored path → #t
-(define *files-show-ignored* #f)
+(define *files-show-ignored* #t)                  ; i hides it
 (define *files-rows* '#())                        ; per row: (path dir? depth)
 (define *files-sel* 0)
 
@@ -143,29 +149,47 @@
 ; reloads it — the moment it is loaded. A buffer with unsaved edits is not
 ; reloaded, so its file stays marked until :e! takes it.
 
-(define *files-stale* (make-hash-table equal?))   ; stale path → #t
+(define *files-stale* (make-hash-table equal?))   ; path → its mark: "new" or "warning"
+
+(define (files-ignored? path)
+  ; Does git ignore PATH, or a folder it is in (below the root)?
+  (let loop ((p path))
+    (cond ((hash-table-ref/default *files-ignored* p #f) #t)
+          ((or (not *files-root*) (<= (string-length p) (string-length *files-root*))) #f)
+          (else (let ((b (files-base p)))
+                  (loop (substring p 0 (max 0 (- (string-length p) (string-length b) 1)))))))))
 
 (define (files-row-style i)
-  (cond ((= i *files-sel*) "accent")
-        ((zero? i) "dim")
-        ((hash-table-ref/default *files-stale* (car (vector-ref *files-rows* i)) #f) "warning")
-        (else "normal")))
+  (let ((path (car (vector-ref *files-rows* i))))
+    (cond ((= i *files-sel*) "accent")
+          ((zero? i) "dim")
+          ((hash-table-ref/default *files-stale* path #f) => (lambda (mark) mark))
+          ((files-ignored? path) "dim")
+          (else "normal"))))
 
 (define (files-watch-rows!)
-  (%files-watch (let loop ((i (- (vector-length *files-rows*) 1)) (acc '()))
-                  (if (< i 0)
-                    acc
-                    (loop (- i 1)
-                          (match (vector-ref *files-rows* i)
-                            ((path #f depth) (cons path acc))
-                            (_ acc))))))
+  ; The files the tree lists, and its folders open and closed — a closed
+  ; one git ignores is not looked inside (a build's output churns).
+  (let loop ((i (- (vector-length *files-rows*) 1)) (files '()) (open '()) (closed '()))
+    (if (< i 0)
+      (begin (%files-watch-dirs open closed) (%files-watch files))
+      (match (vector-ref *files-rows* i)
+        ((path #f depth) (loop (- i 1) (cons path files) open closed))
+        ((path #t depth)
+          (cond ((hash-table-ref/default *files-open* path #f) (loop (- i 1) files (cons path open) closed))
+                ((files-ignored? path) (loop (- i 1) files open closed))
+                (else (loop (- i 1) files open (cons path closed)))))
+        (_ (loop (- i 1) files open closed)))))
   (files-take-stale!))
 
 (define (files-take-stale!)
-  ; The stale set from the watch; the paths whose mark changed.
+  ; The marks from the watch — new first, then changed (a file) or changed
+  ; inside (a closed folder); the paths whose mark changed.
   (let ((now (make-hash-table equal?)) (moved '()))
-    (for-each (lambda (p) (hash-table-set! now p #t)) (%files-stale))
-    (hash-table-walk now (lambda (p _) (unless (hash-table-ref/default *files-stale* p #f) (set! moved (cons p moved)))))
+    (for-each (lambda (p) (hash-table-set! now p "warning")) (%files-stale))
+    (for-each (lambda (p) (hash-table-set! now p "warning")) (%files-inside))
+    (for-each (lambda (p) (hash-table-set! now p "new")) (%files-new))
+    (hash-table-walk now (lambda (p m) (unless (equal? (hash-table-ref/default *files-stale* p #f) m) (set! moved (cons p moved)))))
     (hash-table-walk *files-stale* (lambda (p _) (unless (hash-table-ref/default now p #f) (set! moved (cons p moved)))))
     (set! *files-stale* now)
     moved))
@@ -175,6 +199,11 @@
   look — on every wake, after the open buffers have taken their files."
   (let ((id (*files-pane*)))
     (when (and id *files-root*)
+      ; An open folder gained or lost an entry: list the tree again (what
+      ; git ignores too — the new file may be).
+      (when (%files-relist?)
+        (files-load-ignored!)
+        (files-render))
       (let ((moved (files-take-stale!)))
         (unless (null? moved)
           (let loop ((i 0))
@@ -296,10 +325,11 @@
   (files-render))
 
 (define (files-toggle-ignored)
-  "Show or hide what git ignores."
+  "Show or hide what git ignores — shown, dimmed, until i hides it."
   (set! *files-show-ignored* (not *files-show-ignored*))
   (files-render)
-  (echo (if *files-show-ignored* "showing" "hiding") " what git ignores"))
+  (echo (if *files-show-ignored* "showing" "hiding") " what git ignores — i again to "
+        (if *files-show-ignored* "hide" "show") " it"))
 
 (define (files-activate)
   "RET in the tree: open the selected file as C-x C-f does — the keyboard
@@ -382,7 +412,8 @@
   "(bind-files-keys)  ->  :files
 
 The tree's own keys: up/down (p/n) move, RET opens, right/left (+/-)
-expand and collapse, g reads the disk again, i shows what git ignores, r
+expand and collapse, g reads the disk again, i hides what git ignores
+(shown, dimmed, by default) or shows it again, r
 changes the root, . roots it at the selected folder, ^ a level up, delete
 (either of the two keys) deletes the selected file once you answer y, q
 gives the keyboard back. Call it once the host's tree pane exists."
@@ -404,7 +435,8 @@ gives the keyboard back. Call it once the host's tree pane exists."
                   ; Both: a Mac's delete key is backspace.
                   (list "delete" files-delete)
                   (list "backspace" files-delete)
-                  (list "q" focus-scene-editor)))
+                  (list "q" focus-scene-editor)
+                  (list "C-g" echo-clear)))
   :files)
 
 ; A click on a row selects it; on a file, opens it; on a folder, opens or

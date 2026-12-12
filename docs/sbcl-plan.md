@@ -441,6 +441,17 @@ restart list, and three keys the Rust client passes through.
   does. Anything else evaluates inside the error, in its dynamic
   environment — and a send from a buffer while in a break does too, as the
   plan said, since it is the same connection.
+- **Single keys at a break** (2026-12-12; Kevin: "in sbcl repl, add quick
+  single stroke commands for the debugger (abort, retry etc.)"). At the
+  REPL's EMPTY prompt in a break, with no restart waiting for its value, a
+  key is a command with no RET, as in SLIME's debugger: a digit takes that
+  restart, `a` is `:abort`, `q` is `:top`, `c` and `r` take `CONTINUE` and
+  `RETRY` when the break lists them, `e` shows the calls (`C-h e`). The
+  line it stands for is submitted, so the transcript shows `CL-USER[1]> 0`.
+  Any other key types as before; a line that must start with one (a local
+  named `a`, or `1 42` on the line) starts with a space. `sbcl-break-key`
+  (27-lisp) says what a key does; the standalone's text handler
+  `:sbcl-break-keys` takes it.
 - **Every eval answer says the package** the connection reads in
   (`:package`, its shortest name), and the shell's prompt is
   `PACKAGE> `, `PACKAGE[N]> ` N breaks down, or `USE-VALUE value> ` while a

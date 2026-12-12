@@ -94,6 +94,20 @@ fn install_host_prims(interp: &mut scm::Interp) -> Result<(), scm::EmbedError> {
     interp.define_fn("%get-color", |args| {
         Ok(val_text(args, 0).and_then(|name| app::color(&name)).map_or(Val::Bool(false), |c| Val::Int(c as i64)))
     })?;
+    // `(%snapshot NAME)` → the path of a PNG of the window as it would be
+    // drawn now, at half size, in a folder of this run's under the system's
+    // temporary one (view-themes' pictures). Each call a new file, so a page
+    // showing an older one reads the new one afresh.
+    interp.define_fn("%snapshot", |args| {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let name: String = val_text(args, 0).unwrap_or_default().chars().filter(|c| c.is_alphanumeric() || *c == '-').collect();
+        let dir = std::env::temp_dir().join(format!("edit-shots-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("{name}-{n}.png"));
+        app::snapshot(&path)?;
+        Ok(Val::Str(path.to_string_lossy().into_owned()))
+    })?;
     // `(%show-files on)` / `(%files-shown?)` — the file tree's column.
     interp.define_fn("%show-files", |args| {
         app::show_files(!matches!(args.first(), Some(Val::Bool(false)) | None));
@@ -528,6 +542,69 @@ mod tests {
         // it opens as a page of its own
         s.call("(view-editor-settings)");
         assert_eq!(s.eval_to_string("(buffer-name (%editor-active-buffer 1))").unwrap(), "\"*editor-settings*\"");
+    }
+
+    /// view-themes (Kevin, 2026-12-12): a page with every theme, a picture
+    /// of the window in each, and a link under it that changes to it and
+    /// remembers it; the theme in force is put back after the pictures.
+    #[test]
+    fn the_themes_page_shows_each_theme_and_a_click_changes_to_one() {
+        let dir = std::env::temp_dir().join(format!("edit-themes-page-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.scm").to_string_lossy().into_owned();
+        std::fs::write(&file, "(define (sq x)\n  (* x x))\n").unwrap();
+        app::resize(900, 1800, 1.0);
+        let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
+        let saved = dir.join("theme.scm").to_string_lossy().into_owned();
+        s.call(&format!("(set! *theme-file* \"{saved}\") (load-theme :one-dark)"));
+        let bg = s.eval_to_string("(get-color :editor-bg)").unwrap();
+        s.call("(view-themes)");
+        assert_eq!(s.eval_to_string("(buffer-name (%editor-active-buffer 1))").unwrap(), "\"*themes*\"");
+        assert_eq!(s.eval_to_string("*theme*").unwrap(), ":one-dark", "put back after the pictures");
+        assert_eq!(s.eval_to_string("(get-color :editor-bg)").unwrap(), bg);
+        let page = s.eval_to_string("(themes-markdown)").unwrap();
+        for name in ["doom-one", "dracula", "nano-dark", "nano-light", "one-dark"] {
+            assert!(page.contains(&format!("## {name}")), "{name}: {page}");
+        }
+        assert!(page.contains("](theme:dracula)") && !page.contains("](theme:one-dark)"), "the one in use has no link: {page}");
+        // Each picture is there, and they differ.
+        let shots: Vec<String> = s
+            .eval_to_string("(map cdr *theme-shots*)")
+            .unwrap()
+            .trim_matches(|c| c == '(' || c == ')')
+            .split('"')
+            .filter(|p| p.ends_with(".png"))
+            .map(str::to_string)
+            .collect();
+        assert_eq!(shots.len(), 5, "{shots:?}");
+        let bytes: Vec<Vec<u8>> = shots.iter().map(|p| std::fs::read(p).expect("a picture")).collect();
+        assert_ne!(bytes[0], bytes[1], "doom-one and dracula look different");
+        // Asked again from the page, the pictures are kept.
+        s.call("(view-themes)");
+        assert_eq!(s.eval_to_string("(length *theme-shots*)").unwrap(), "5");
+        assert_eq!(s.eval_to_string("(map cdr *theme-shots*)").unwrap().matches(".png").count(), 5);
+        assert!(s.eval_to_string("(map cdr *theme-shots*)").unwrap().contains(&shots[0]), "the same pictures");
+        if let Ok(out) = std::env::var("EDIT_THEMES_SHOT") {
+            let mut fb = crate::framebuffer::Framebuffer::new(900, 1800);
+            app::draw(&mut fb);
+            fb.save_png(&out).expect("saved");
+        }
+
+        // A click on the first "use this theme" changes to doom-one, and
+        // remembers it.
+        let r = app::rect(app::EDITOR).unwrap();
+        let mut y = r.y as f64 + 4.0;
+        while y < (r.y + r.h) as f64 && s.eval_to_string("*theme*").unwrap() == ":one-dark" {
+            s.click(r.x as f64 + 40.0, y, false, false);
+            y += 4.0;
+        }
+        assert_eq!(s.eval_to_string("*theme*").unwrap(), ":doom-one");
+        assert!(std::fs::read_to_string(&saved).unwrap().contains("(load-theme :doom-one)"));
+        let page = s.eval_to_string("(themes-markdown)").unwrap();
+        assert!(page.contains("## doom-one — in use") && page.contains("](theme:one-dark)"), "{page}");
+        s.call("(apply-theme :one-dark)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The ghost from Scheme (docs/suggest-plan.md, G1): set, read back,
@@ -1598,8 +1675,18 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
                 .collect()
         };
         assert_eq!(s.eval_to_string("*files-root*").unwrap(), format!("\"{root}\""), "rooted at the checkout");
-        let r = rows(&mut s);
         let base = std::path::Path::new(&root).file_name().unwrap().to_string_lossy().into_owned();
+        // What git ignores shows by default, dimmed (Kevin, 2026-12-12); i hides it.
+        assert_eq!(
+            rows(&mut s),
+            vec![format!("▾ {base}"), "▸ src".into(), "▸ target".into(), "a.scm".into(), "noise.log".into()],
+            "folders first; what git ignores shown"
+        );
+        assert_eq!(s.eval_to_string("(files-select! 0) (%pane-row-style 4 2)").unwrap(), "\"dim\"", "an ignored folder is dim");
+        assert_eq!(s.eval_to_string("(%pane-row-style 4 1)").unwrap(), "\"normal\"");
+        s.call("(files-toggle-ignored)");
+        s.call(&format!("(files-reveal \"{a}\")"));
+        let r = rows(&mut s);
         assert_eq!(r, vec![format!("▾ {base}"), "▸ src".into(), "a.scm".into()], "folders first; target/ and *.log hidden");
         // Each row's icon by kind: a folder, braces for source.
         assert!(s.eval_to_string("(%pane-row-text 4 1)").unwrap().contains(app::FOLDER_MARK));
@@ -1789,6 +1876,114 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         assert_eq!(s.eval_to_string("(buffer-path (%editor-active-buffer 1))").unwrap(), format!("\"{root}/b.scm\""));
         assert_eq!(style(&mut s, 4), "\"normal\"", "loaded into the editor");
         assert_eq!(style(&mut s, 2), "\"warning\"", "the other stays marked");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// C-g clears the echo area — a long error off the strip — in the
+    /// editor and at the REPL; the echo stops short of the strip's icons;
+    /// the agent's menu copies as well as pastes, in the shared shell the
+    /// modeler takes too (Kevin, 2026-12-12).
+    #[test]
+    fn c_g_clears_the_echo_and_the_echo_keeps_off_the_icons() {
+        app::resize(1000, 700, 1.0);
+        let mut s = Session::boot(None, &[]).expect("boot");
+        let echo = || crate::textpane::lines(app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        s.call("(focus-scene-editor) (echo \"error: a long message that goes on and on\")");
+        assert!(echo().starts_with("error:"));
+        s.key("C-g");
+        assert_eq!(echo(), "", "C-g in the editor");
+        s.call("(repl) (echo \"error: again\")");
+        s.key("C-g");
+        assert_eq!(echo(), "", "C-g at the REPL");
+        // A prompt in the minibuffer is abandoned, and says so.
+        s.call("(read-minibuffer \"Name: \" (lambda (a) a))");
+        s.key("C-g");
+        assert_eq!(echo(), "Quit");
+
+        let mini = app::rect(app::MINIBUFFER).unwrap();
+        let mut fb = crate::framebuffer::Framebuffer::new(1000, 700);
+        app::draw(&mut fb);
+        let first = app::icon_rects().iter().map(|(_, r)| r.x).min().unwrap();
+        assert!(mini.x + mini.w < first, "the echo ({mini:?}) stops before the first icon at {first}");
+        assert!(mini.w > 500, "and keeps the rest of the strip: {mini:?}");
+
+        let labels = s.eval_to_string("(%item-labels (hash-table-ref *menus* :agent))").unwrap();
+        assert!(labels.contains("Copy") && labels.contains("Paste"), "{labels}");
+        assert_eq!(s.eval_to_string("(procedure? agent-copy)").unwrap(), "#t");
+    }
+
+    /// The tree follows the disk (Kevin, 2026-12-12): a file or folder made
+    /// in an open folder shows with no refresh, in the NEW ink until it is
+    /// opened; a closed folder with a file made or changed under it is in
+    /// the warning ink until it is opened; a file removed goes.
+    #[test]
+    fn the_tree_shows_what_is_made_on_disk_and_marks_closed_folders() {
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            std::process::Command::new("git").arg("-C").arg(dir).args(args).output().is_ok_and(|o| o.status.success())
+        };
+        let dir = std::env::temp_dir().join(format!("edit-files-live-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sub/deeper")).unwrap();
+        for f in ["a.scm", "sub/c.scm", "sub/deeper/d.scm"] {
+            std::fs::write(dir.join(f), "(f)\n").unwrap();
+        }
+        if !git(&dir, &["init", "-q"]) {
+            eprintln!("git is not on the PATH: skipped");
+            return;
+        }
+        let root = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
+        app::resize(1000, 700, 1.0);
+        let mut s = Session::boot(None, &[format!("{root}/a.scm")]).expect("boot");
+        let rows = |s: &mut Session| -> Vec<(String, String)> {
+            s.call("(files-select! 0)");
+            let n: usize = s.eval_to_string("(%pane-row-count 4)").unwrap().parse().unwrap();
+            (1..n)
+                .map(|i| {
+                    let t = s.eval_to_string(&format!("(%pane-row-text 4 {i})")).unwrap();
+                    let name = t.trim_matches('"').replace(app::is_icon_mark, "").split_whitespace().collect::<Vec<_>>().join(" ");
+                    (name, s.eval_to_string(&format!("(%pane-row-style 4 {i})")).unwrap().trim_matches('"').to_string())
+                })
+                .collect()
+        };
+        let row = |s: &mut Session, name: &str| rows(s).into_iter().find(|(n, _)| n == name).map(|(_, st)| st);
+        let tick = |s: &mut Session| {
+            crate::watch::scan();
+            s.poll();
+        };
+        assert_eq!(row(&mut s, "▸ sub").as_deref(), Some("normal"));
+        assert_eq!(row(&mut s, "a.scm").as_deref(), Some("normal"));
+
+        // Made at the root, which is open: listed at once, and new.
+        std::fs::write(dir.join("b.scm"), "(b)\n").unwrap();
+        std::fs::create_dir(dir.join("fresh")).unwrap();
+        tick(&mut s);
+        assert_eq!(row(&mut s, "b.scm").as_deref(), Some("new"), "{:?}", rows(&mut s));
+        assert_eq!(row(&mut s, "▸ fresh").as_deref(), Some("new"), "{:?}", rows(&mut s));
+
+        // Made two levels down a closed folder: the folder is marked.
+        std::fs::write(dir.join("sub/deeper/e.scm"), "(e)\n").unwrap();
+        tick(&mut s);
+        assert_eq!(row(&mut s, "▸ sub").as_deref(), Some("warning"), "{:?}", rows(&mut s));
+        // Opened, the folder is unmarked; its new file shows new inside.
+        s.call(&format!("(files-reveal \"{root}/sub/deeper/d.scm\")"));
+        assert_eq!(row(&mut s, "▾ sub").as_deref(), Some("normal"), "{:?}", rows(&mut s));
+        assert_eq!(row(&mut s, "e.scm").as_deref(), Some("new"), "{:?}", rows(&mut s));
+        assert_eq!(row(&mut s, "d.scm").as_deref(), Some("normal"));
+        // A change, not a new file, marks a closed folder too.
+        s.call("(files-collapse-all)");
+        tick(&mut s);
+        assert_eq!(row(&mut s, "▸ sub").as_deref(), Some("normal"), "closing it is not a change: {:?}", rows(&mut s));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(dir.join("sub/c.scm"), "(c changed)\n").unwrap();
+        tick(&mut s);
+        assert_eq!(row(&mut s, "▸ sub").as_deref(), Some("warning"), "{:?}", rows(&mut s));
+
+        // Opening the new file takes its mark; a file removed goes.
+        s.call(&format!("(open-path \"{root}/b.scm\")"));
+        assert_eq!(row(&mut s, "b.scm").as_deref(), Some("normal"), "{:?}", rows(&mut s));
+        std::fs::remove_dir(dir.join("fresh")).unwrap();
+        tick(&mut s);
+        assert_eq!(row(&mut s, "▸ fresh"), None, "{:?}", rows(&mut s));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

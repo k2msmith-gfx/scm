@@ -19,12 +19,20 @@
 ;## takes it (one that wants a value asks for the value's form next, or
 ;## takes it on the line: `1 42`), `:abort` gives the innermost send up and
 ;## `:top` all of them. C-h e shows the calls with their locals.
+;##
+;## SINGLE KEYS IN A BREAK (Kevin, 2026-12-12: "quick single stroke commands
+;## for the debugger"), as SLIME's debugger has: at the REPL's prompt, while
+;## its line is empty, a digit takes that restart, a aborts, q goes to the
+;## top, c continues, r retries, and e shows the calls (C-h e) — no RET. Any
+;## other key types as before; a line that has to start with one of these
+;## (a local named `a`) starts with a space.
 
 (define *sbcl-program* "sbcl")   ; what sbcl-start runs
 (define *sbcl-init* #t)          ; load ~/.sbclrc (Quicklisp and the rest)? (D1)
 (define *sbcl-repl-package* "CL-USER")
 (define *sbcl-level* 0)          ; how many breaks deep the connection is
 (define *sbcl-asking* #f)        ; the restart waiting for its value's form
+(define *sbcl-restarts* '())     ; the innermost break's restarts, as listed ("[NAME] text")
 
 (define (sbcl-args)
   ; serve.lisp, loaded as source, on the address. --disable-debugger: an
@@ -44,7 +52,8 @@
   (lambda ()
     (set! *sbcl-repl-package* "CL-USER")
     (set! *sbcl-level* 0)
-    (set! *sbcl-asking* #f)))
+    (set! *sbcl-asking* #f)
+    (set! *sbcl-restarts* '())))
 
 (define (sbcl-conn)
   "The connection to SBCL while it runs as the backend, else #f."
@@ -139,25 +148,60 @@ The one running stops first; M-x remote-stop stops it."
   ; An eval's answer says where the connection is now: its break level,
   ; the restart waiting for a value, the package the REPL reads in. A break
   ; it entered lists its restarts, numbered, under the error.
-  (set! *sbcl-level* (%alist-ref r :level 0))
+  (let ((level (%alist-ref r :level 0)))
+    ; A level not entered now is an outer break, whose restarts were not
+    ; said again: a number still takes one, c and r cannot name one.
+    (unless (= level *sbcl-level*) (set! *sbcl-restarts* '()))
+    (set! *sbcl-level* level))
   (set! *sbcl-asking* (%alist-ref r :asking #f))
   (set! *sbcl-repl-package* (%alist-ref r :package *sbcl-repl-package*))
   (let ((restarts (%alist-ref r :restarts '())))
     (unless (null? restarts)
+      (set! *sbcl-restarts* restarts)
       (let loop ((rs restarts) (i 0))
         (unless (null? rs)
           (*transcript-append* (string-append "  " (number->string i) ": " (car rs)) :dim)
           (loop (cdr rs) (+ i 1))))
       (*transcript-append*
         (string-append "  break " (number->string *sbcl-level*)
-                       ": a restart's number takes it, :abort gives the send up, anything else evaluates in the error")
+                       ": at an empty prompt a digit takes its restart, a aborts, q to top, c continue, r retry, e the calls;"
+                       " anything else evaluates in the error")
         :dim)
       (echo "error: " (%alist-ref r :message "") "   — break " (number->string *sbcl-level*)
-            ": a restart's number at the REPL (C-c C-z), or :abort")))
+            ": a restart's number at the REPL (C-c C-z), or a to abort")))
   ; (The standalone's REPL panel; a host without one has no prompt to
   ; redraw.)
   (guard (e (#t #f))
     (when (%editing-pane? 2) (%edit! :prompt (repl-prompt)))))
+
+(define (sbcl-restart-named name)
+  ; The number of the innermost break's restart NAME ("CONTINUE"), or #f.
+  (let loop ((rs *sbcl-restarts*) (i 0))
+    (cond ((null? rs) #f)
+          ((string-prefix? (string-append "[" name "]") (car rs)) i)
+          (else (loop (cdr rs) (+ i 1))))))
+
+(define (sbcl-break-key key)
+  "(sbcl-break-key KEY)  ->  a line to submit, a procedure to run, or #f
+
+What a single key does at the REPL's empty prompt while SBCL is in a
+break: a digit takes that restart, a aborts the innermost send (:abort), q
+gives every send up (:top), c and r take CONTINUE and RETRY when the break
+has them, e shows the calls and their locals. #f for any other key, and
+outside a break or while a restart waits for its value."
+  (and (positive? *sbcl-level*)
+       (not *sbcl-asking*)
+       (cond ((and (= (string-length key) 1) (char-numeric? (string-ref key 0))) key)
+             ((equal? key "a") ":abort")
+             ((equal? key "q") ":top")
+             ((equal? key "e") view-last-error)
+             ((assoc key '(("c" . "CONTINUE") ("r" . "RETRY")))
+               => (lambda (named)
+                    (let ((n (sbcl-restart-named (cdr named))))
+                      (if n
+                        (number->string n)
+                        (lambda () (echo "this break has no " (cdr named) " restart"))))))
+             (else #f))))
 
 (define (lisp-backend conn)
   "A Lisp buffer's backend at the SBCL on CONN: the socket backend, with

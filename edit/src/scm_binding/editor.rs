@@ -480,6 +480,40 @@ prim! {
 }
 
 prim! {
+    /// `(%files-watch-dirs open closed)` — the folders the tree lists now,
+    /// open and closed (`crate::watch::tree_show_dirs`): an open one's
+    /// entries are watched, a closed one's insides.
+    "%files-watch-dirs", fn files_watch_dirs_prim(open: textv, closed: textv) {
+        crate::watch::tree_show_dirs(open, closed);
+        Out::Nil
+    }
+}
+
+prim! {
+    /// `(%files-relist?)` → #t once when an open folder of the tree has
+    /// gained, lost or renamed an entry since the last ask.
+    "%files-relist?", fn files_relist_prim() {
+        if crate::watch::tree_relist() { Out::Num(1.0) } else { Out::Nil }
+    }
+}
+
+prim! {
+    /// `(%files-new)` → the files and folders the tree lists that were made
+    /// since it began and are not yet opened, sorted.
+    "%files-new", fn files_new_prim() {
+        Out::rows(crate::watch::tree_new().into_iter().map(Out::Text))
+    }
+}
+
+prim! {
+    /// `(%files-inside)` → the closed folders the tree lists with something
+    /// changed under them, sorted.
+    "%files-inside", fn files_inside_prim() {
+        Out::rows(crate::watch::tree_inside().into_iter().map(Out::Text))
+    }
+}
+
+prim! {
     /// `(%files-seen path)` — PATH is as the editor has it now: not stale.
     "%files-seen", fn files_seen_prim(path: text) {
         crate::watch::tree_seen(&path);
@@ -910,6 +944,10 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         watch_take_prim::install(interp)?,
         files_watch_prim::install(interp)?,
         files_stale_prim::install(interp)?,
+        files_watch_dirs_prim::install(interp)?,
+        files_relist_prim::install(interp)?,
+        files_new_prim::install(interp)?,
+        files_inside_prim::install(interp)?,
         files_seen_prim::install(interp)?,
         buffer_name_prim::install(interp)?,
         buffer_set_name_prim::install(interp)?,

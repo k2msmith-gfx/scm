@@ -61,6 +61,10 @@ pub enum Style {
     /// The theme's warning ink: a file the tree lists that changed on disk
     /// since the editor last had it.
     Warning,
+    /// The ink of something new: a file or folder the tree lists that was
+    /// made since it began (the theme's string green, so every theme has
+    /// one).
+    New,
     /// Lisp source: drawn token by token in the editor's code palette
     /// (parens dim, keywords, strings, numbers, the head symbol of a form)
     /// — the agent pane's replies (Kevin, 2026-09-22: "format lisp output
@@ -90,6 +94,7 @@ impl Style {
             "accent" => Some(Self::Accent),
             "error" => Some(Self::Error),
             "warning" => Some(Self::Warning),
+            "new" => Some(Self::New),
             "code" => Some(Self::Code),
             "block" => Some(Self::Block),
             "block-code" => Some(Self::BlockCode),
@@ -109,6 +114,7 @@ impl Style {
             Self::Accent => "accent",
             Self::Error => "error",
             Self::Warning => "warning",
+            Self::New => "new",
             Self::Code => "code",
             Self::Block => "block",
             Self::BlockCode => "block-code",
@@ -136,6 +142,7 @@ impl Style {
             Self::Accent => theme.text_accent,
             Self::Error => theme.text_error,
             Self::Warning => theme.text_warning,
+            Self::New => theme.code_string,
         }
     }
 }

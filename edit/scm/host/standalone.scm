@@ -474,6 +474,22 @@ the shell's own (edit/scm/)?"
         (repl-eval-print src)))
     (repl-focus)))
 
+;; SBCL's debugger in single keys (27-lisp, sbcl-break-key): in a break, a
+;; key at the REPL's EMPTY prompt is a command — the line it stands for is
+;; submitted as if typed and returned, so the transcript shows it.
+(add-handler
+  *text-handlers*
+  40
+  :sbcl-break-keys
+  (lambda (s)
+    (and *edit* (equal? (%typing-pane) 2) (equal? (%edit :pane) 2)
+         (string=? (%edit :text) "") (string=? *repl-pending* "")
+         (eq? (backend-op (repl-backend) :prompt) sbcl-prompt)
+         (let ((cmd (sbcl-break-key s)))
+           (cond ((string? cmd) (repl-submit cmd) #t)
+                 ((procedure? cmd) (cmd) #t)
+                 (else #f))))))
+
 ; A click in the REPL's pane gives it the keyboard.
 (add-handler
   *click-handlers*
@@ -538,13 +554,7 @@ the shell's own (edit/scm/)?"
     (focus-agent)))
 (bind-agent-keys)
 
-(define (agent-copy)
-  "Copy the agent pane's selection — or, with none, its input line — to
-  the clipboard: Cmd-C there, and Copy on its menu. Drag to select."
-  (let ((s (%pane-selection 5)))
-    (cond (s (%set-clipboard s) (%pane-clear-selection 5) (echo "copied " (string-length s) " chars") s)
-          ((%editing-pane? 5) (edit-copy-line) (%edit :text))
-          (else (echo "nothing selected — drag to select") #f))))
+; agent-copy is 25-agent's, beside agent-paste: the modeler's menu has both.
 (bind-key "s-c" 'agent-copy :agent)
 (bind-key "s-v" 'agent-paste :agent)
 

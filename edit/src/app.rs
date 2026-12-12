@@ -222,7 +222,8 @@ pub fn resize(w: u32, h: u32, scale: f32) {
         s.rects = [
             Rect { x: left, y: 0, w: right, h: editor },
             Rect { x: left, y: editor, w: right, h: transcript },
-            Rect { x: 0, y: above, w, h: mini },
+            // Short of the strip's icons, which are drawn over its right end.
+            Rect { x: 0, y: above, w: w.saturating_sub(icons_width(scale)).max(w.min(40)), h: mini },
             Rect { x: 0, y: 0, w: left, h: above },
             Rect { x: left + right, y: 0, w: agent_w, h: above },
         ];
@@ -241,6 +242,28 @@ pub fn resize(w: u32, h: u32, scale: f32) {
             }
         }
     }
+}
+
+/// The window's size in pixels, as last laid out.
+pub fn window_size() -> (u32, u32) {
+    with(|s| s.size)
+}
+
+/// The window as it would be drawn now, saved as a PNG at half its size
+/// (a theme's picture on the themes page, `view-themes`).
+pub fn snapshot(path: &std::path::Path) -> Result<(), String> {
+    let (w, h) = window_size();
+    if w < 2 || h < 2 {
+        return Err("no window to draw".into());
+    }
+    let mut fb = Framebuffer::new(w, h);
+    draw(&mut fb);
+    let mut img = image::RgbImage::new(w, h);
+    for (i, px) in fb.pixels.iter().enumerate() {
+        img.put_pixel(i as u32 % w, i as u32 / w, image::Rgb([(px >> 16) as u8, (px >> 8) as u8, *px as u8]));
+    }
+    let small = image::imageops::resize(&img, w / 2, h / 2, image::imageops::FilterType::Triangle);
+    small.save(path).map_err(|e| e.to_string())
 }
 
 pub fn rect(id: u32) -> Option<Rect> {
@@ -559,21 +582,55 @@ pub fn hovered_icon() -> Option<Icon> {
 /// suggest toggle button more obvious" — as a fifth 15-pixel mark, dim when
 /// off, it had gone unseen for a day): filled in the accent while on,
 /// outlined while off.
-fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::theme::Theme) {
+/// The strip's icons and button, measured: (icon size, gap, the margin
+/// clear of the window's corner, the button's width, the space between the
+/// icons and the button, the label's pixel size, the button's inset).
+struct IconMetrics {
+    size: f32,
+    gap: f32,
+    margin: f32,
+    button: f32,
+    apart: f32,
+    label_px: f32,
+    inset: f32,
+}
+
+fn suggest_words(on: bool) -> &'static str {
+    if on { "suggest on" } else { "suggest off" }
+}
+
+fn icon_metrics(scale: f32) -> IconMetrics {
     let size = (15.0 * scale).round();
     let gap = (5.0 * scale).round();
     // Clear of the window's corner, where the OS keeps its resize handle.
     let margin = (28.0 * scale).round();
-    let px = |v: f32| v.max(0.0).round() as u32;
-    let y = strip.y as f32 + (strip.h as f32 - size) * 0.5;
-    let n = ICONS.len() as f32;
     // The button: as wide as its longer wording, so the icons beside it
     // stay where they are when it is pressed.
     let label_px = (11.0 * scale).round();
     let inset = (6.0 * scale).round();
-    let words = |on: bool| if on { "suggest on" } else { "suggest off" };
-    let button = (2.0 * inset + size * 0.6 + crate::text::measure_label(label_px, words(false)).max(crate::text::measure_label(label_px, words(true)))).ceil();
-    let apart = 2.0 * gap;
+    let button = (2.0 * inset
+        + size * 0.6
+        + crate::text::measure_label(label_px, suggest_words(false)).max(crate::text::measure_label(label_px, suggest_words(true))))
+    .ceil();
+    IconMetrics { size, gap, margin, button, apart: 2.0 * gap, label_px, inset }
+}
+
+/// How much of the strip's right end the icons take, margin included, and
+/// a gap before them: the minibuffer's echo stops short of it, so a long
+/// message never runs under them (Kevin, 2026-12-12: "long messages
+/// shouldn't overwrite the tool icons in the lower right").
+fn icons_width(scale: f32) -> u32 {
+    let m = icon_metrics(scale);
+    let n = ICONS.len() as f32;
+    (m.margin + (n - 1.0) * m.size + (n - 2.0) * m.gap + m.apart + m.button + 3.0 * m.gap).ceil() as u32
+}
+
+fn draw_icons(fb: &mut Framebuffer, strip: Rect, scale: f32, theme: &crate::theme::Theme) {
+    let IconMetrics { size, gap, margin, button, apart, label_px, inset } = icon_metrics(scale);
+    let px = |v: f32| v.max(0.0).round() as u32;
+    let y = strip.y as f32 + (strip.h as f32 - size) * 0.5;
+    let n = ICONS.len() as f32;
+    let words = suggest_words;
     let mut x = (strip.x + strip.w) as f32 - margin - (n - 1.0) * size - (n - 2.0) * gap - apart - button;
     let shown = panel();
     let mut placed = ICONS.map(|i| (i, Rect::default()));
@@ -669,7 +726,9 @@ pub use crate::textpane::{is_icon_mark, CODE_MARK, FILE_MARK, FOLDER_MARK, IMAGE
 
 /// Paint every pane, then whatever floats over them (a popup, a menu).
 pub fn draw(fb: &mut Framebuffer) {
-    let theme = crate::theme::Theme::default();
+    // The theme in force, not the shipped one: the strip and the ground
+    // between panes are a theme's too.
+    let theme = with(|s| s.theme);
     fb.fill_rect(Rect { x: 0, y: 0, w: fb.width, h: fb.height }, theme.panel_bg);
     let focused = focused();
     for id in PANES {
@@ -697,8 +756,10 @@ pub fn draw(fb: &mut Framebuffer) {
     // and not the transcript's last row.
     if let Some(r) = rect(MINIBUFFER) {
         let h = with(|s| s.scale).round().max(1.0) as u32;
-        fb.fill_rect(Rect { x: r.x, y: r.y, w: r.w, h }, theme.status_bg);
-        draw_icons(fb, r, with(|s| s.scale), &theme);
+        // The whole strip: the minibuffer's pane stops short of the icons.
+        let strip = Rect { x: 0, y: r.y, w: with(|s| s.size.0), h: r.h };
+        fb.fill_rect(Rect { x: strip.x, y: strip.y, w: strip.w, h }, theme.status_bg);
+        draw_icons(fb, strip, with(|s| s.scale), &theme);
     }
     textpane::draw_overlay(fb);
     // Last, so a tip is over everything — it is transient.

@@ -1053,6 +1053,49 @@ and collapse all.
   of `*wake-hooks*` and redraws only the rows whose mark changed. Tests:
   `the_tree_marks_a_file_changed_on_disk_until_it_is_opened`, and
   watch's `a_listed_file_that_changes_is_stale_until_seen`.
+- **It follows the disk** (2026-12-12). Kevin: "when new file or directory
+  gets created, make sure the outliner shows it automatically"; "show
+  ignored directories by default"; "if a file is updated/created inside a
+  collapsed directory, render the directory name in a different color";
+  "render new files and directories in different color". The tree hands
+  the watch thread its folders too (`%files-watch-dirs`, open and closed).
+  An OPEN folder is stamped by its own size and time, which move when an
+  entry is made, removed or renamed in it; when one does the host lists the
+  tree again (`%files-relist?`, on the wake, with git's ignored list read
+  again), so a new file shows within the second, with no `g`. A CLOSED one
+  is stamped by what is under it — the count and the newest time of at
+  most 2000 entries (`watch::DEEP`), nearest first — and when that moves
+  the folder is drawn in the warning ink until it is opened
+  (`%files-inside`). A closed folder git ignores is not looked inside (a
+  build's output would light it on every build). A file or folder listed
+  for the first time that was CREATED since the tree began (its birth
+  time; where the system keeps none, nothing is new) is drawn in a new
+  style, `new`, the theme's `code-string` green, until the file is in a
+  buffer or the folder is opened (`%files-new`). What git ignores now
+  shows by default, dimmed; `i` hides it. Test:
+  `the_tree_shows_what_is_made_on_disk_and_marks_closed_folders`.
+- **Round the strip** (2026-12-12). C-g clears the echo area — a long
+  error with it — in the editor, at the REPL and the agent's prompt, and in
+  the tree (`echo-clear`; in the minibuffer it still abandons the prompt).
+  The minibuffer's pane stops short of the strip's icons (`app::icons_width`),
+  so a long message no longer runs under them; and the window's ground is
+  drawn in the theme in force, not One Dark's. The agent's menu has Copy
+  beside Paste in the shared shell (`agent-copy` moved from the standalone
+  to 25-agent), so the modeler's has it too; the REPL's had both. Test:
+  `c_g_clears_the_echo_and_the_echo_keeps_off_the_icons`.
+- **The themes page** (2026-12-12). Kevin: "have view-themes command to
+  bring up a themes .md page with a screenshot example of each theme. allow
+  user to select and change theme from this page". `M-x view-themes`
+  draws the window as it stands in every registered theme (`%snapshot`,
+  half size, into a folder of the run's under the system's temporary one),
+  puts the theme in force back, and opens a page: each theme's name, its
+  line, its picture and a "use this theme" link (`theme:NAME`). A click on
+  one applies it and remembers it as `load-theme` does, and the page is
+  written again. Asked for from the page itself it keeps the pictures,
+  which would otherwise be of the page. Test:
+  `the_themes_page_shows_each_theme_and_a_click_changes_to_one` (the test
+  host does not route colours to the panes, so its pictures differ only in
+  the strip; `edit --screenshot` with an init calling it shows them whole).
 
 **The standalone in use (2026-11-13/14).** What Kevin asked for while using
 `edit` every day, in the order it landed. Each is a commit of its own, named
