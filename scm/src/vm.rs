@@ -2883,6 +2883,39 @@ impl Vm {
         self.list_to_vec(v)
     }
 
+    /// Run `f` -- a primitive's own nested evaluation, `load`'s -- as a
+    /// handler SEGMENT, as a host function's is (`segment_handlers`).
+    ///
+    /// `load` evaluates a file's forms with a Rust frame of its own on the
+    /// way, the loop over the forms. A handler installed OUTSIDE the `load`
+    /// that escaped from inside it -- every `guard` does -- unwound the
+    /// explicit stack to its own continuation while that loop was still
+    /// running: the failing form came back to the loop as if it had
+    /// returned, the forms after it ran, and the last one's value arrived
+    /// where the guard's thunk was expected: `not applicable: <value>`, and
+    /// the error itself nowhere (found in ray, 2026-12-12: `(guard …
+    /// (load "scene.scm"))` is its `load-scene`). In a segment the
+    /// condition is dispatched only to handlers installed inside the file,
+    /// and otherwise leaves `f` as an `Err`, which the primitive returns:
+    /// raised at the `load` call, in the outer segment, where the handler
+    /// outside catches it with nothing of the file still running.
+    pub(crate) fn in_segment<T>(&mut self, f: impl FnOnce(&mut Self) -> VResult<T>) -> VResult<T> {
+        let (base, vbase, pbase) = (self.stack.len(), self.vstack.len(), self.param_bindings.len());
+        let call = self.current_call;
+        let segment = self.segment_handlers;
+        self.segment_handlers = self.current_handlers();
+        let result = f(self);
+        self.segment_handlers = segment;
+        if result.is_err() {
+            // Whatever the failing form left, the stacks come back to here.
+            self.restore_params(pbase);
+            self.stack.truncate(base);
+            self.vstack.truncate(vbase);
+            self.current_call = call;
+        }
+        result
+    }
+
     /// Convert the arguments to [`crate::Val`], call the host, convert the
     /// result back.
     ///

@@ -1985,7 +1985,18 @@ mod sbcl_tests {
             Outcome::Failed { message, host_stopped, backtrace, .. } => {
                 assert_eq!(message, "interrupted");
                 assert!(host_stopped);
-                assert_eq!(backtrace, ["(LOOP)"], "where it was");
+                // WHERE IT WAS, which is SBCL's to say and differs by
+                // version: one frame, `(LOOP)`, where the form was
+                // interpreted; under 2.6.9, which compiles a top-level
+                // form to evaluate it, the form as `loop` expands -- a
+                // `(BLOCK NIL (TAGBODY …))` -- inside the compiler's own
+                // frames (`SB-C::%COMPILE-IN-LEXENV`, `SB-IMPL::
+                // %SIMPLE-EVAL`), which nothing here trims. Held to what
+                // does not vary: it says where, and the where is the loop.
+                assert!(
+                    backtrace.iter().any(|f| f.contains("LOOP") || f.contains("TAGBODY")),
+                    "where it was: {backtrace:?}"
+                );
             }
             other => panic!("{other:?}"),
         }

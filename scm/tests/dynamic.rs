@@ -644,6 +644,50 @@ fn guard_still_returns_every_value_and_re_raises_what_it_does_not_match() {
 }
 
 #[test]
+fn a_guard_round_a_load_catches_the_files_error_and_the_load_stops() {
+    // `load` nests an evaluation as a host function does, and was not a
+    // segment: a guard outside it escaped from inside the file's failing
+    // form while `load`'s own loop over the forms was still running. The
+    // form "returned", the forms after it ran, and the last one's value
+    // came back where the guard's thunk was expected -- `not applicable:
+    // :last`, with the error itself lost. Found in ray, whose `load-scene`
+    // is a guard round a load: a scene's error was reported as that.
+    let dir = std::env::temp_dir().join(format!("scm-load-guard-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("breaks.scm");
+    std::fs::write(&file, "(set! ran (cons 'first ran))\n(error \"boom\")\n(set! ran (cons 'after ran))\n:last\n").unwrap();
+    let inner = dir.join("handles.scm");
+    std::fs::write(&inner, "(define handled (guard (e (#t 'inside)) (raise 'x)))\n").unwrap();
+    for tier in TIERS {
+        let mut it = interp(tier);
+        let path = format!("{:?}", file.display().to_string());
+        assert_eq!(
+            show(
+                &mut it,
+                &format!(
+                    "(define ran '())
+                     (list (guard (e (#t (list 'caught (error-object-message e)))) (load {path})) ran)"
+                )
+            ),
+            "((caught \"boom\") (first))",
+            "{tier:?}: caught outside, and nothing after the error ran"
+        );
+        // With no handler anywhere it is the load's error, as it was.
+        let failed = format!("{:?}", it.eval(&format!("(load {path})")).map(|_| ()).unwrap_err());
+        assert!(failed.contains("boom"), "{tier:?}: {failed}");
+        // A handler INSIDE the file is the file's own.
+        assert_eq!(
+            show(&mut it, &format!("(load {:?}) handled", inner.display().to_string())),
+            "inside",
+            "{tier:?}"
+        );
+        // And a load that fails inside a guard leaves the machine sound.
+        assert_eq!(show(&mut it, "(+ 1 2)"), "3", "{tier:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_handler_outside_a_host_call_is_not_called_inside_it() {
     // A host function's nested evaluation is its own segment: a condition in
     // a callback goes to handlers installed inside the callback, and

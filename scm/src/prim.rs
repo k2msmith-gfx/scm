@@ -4961,13 +4961,16 @@ const BUILTIN_DOCS: &[(&str, &str, &str)] = &[
 
 /// `(load path)`: read and evaluate every form in the file at top level,
 /// naming the file in backtraces. Nested evaluation is ordinary here: the
-/// explicit stack is what makes it so.
+/// explicit stack is what makes it so. The file is its own handler
+/// segment (`Vm::in_segment`): an error in it that nothing in the file
+/// handles stops the load and is raised HERE, at the `load`, for a handler
+/// outside to catch.
 fn load_prim(vm: &mut Vm, a: &[Value]) -> PResult {
     let v = one("load", a)?;
     let path: String = str_chars("load", &vm.engine, v)?.iter().collect();
     let text = std::fs::read_to_string(system_path(&path))
         .map_err(|io| file_err(&mut vm.engine, &format!("load: {path}: {io}")))?;
-    vm.eval_str_named(&text, &path)
+    vm.in_segment(|vm| vm.eval_str_named(&text, &path))
 }
 
 /// `(macroexpand form)`: the form with every macro use at its head
