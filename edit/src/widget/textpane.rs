@@ -157,6 +157,12 @@ struct Content {
     prompt: String,
     input: String,
     cursor: usize,
+    /// A suggestion after the input (28-suggest at the REPL), drawn dimmed
+    /// after the text while the cursor is at its end, and not at all
+    /// otherwise; "" for none. The input changing does not take it away:
+    /// the shell, which knows whether what was typed was the ghost's
+    /// beginning, sets it again.
+    ghost: String,
     /// Whether the input line is armed (holds typing focus): draws the
     /// cursor block and reads as "type here".
     active: bool,
@@ -326,6 +332,17 @@ pub fn set_input(id: u32, prompt: &str, input: &str, cursor: usize) {
         c.cursor = col;
     });
     crate::host::mark_dirty_ui();
+}
+
+/// Show GHOST, dimmed, after the input line's text ("" takes it away).
+pub fn set_ghost(id: u32, ghost: &str) {
+    with(id, |c| c.ghost = ghost.to_string());
+    crate::host::mark_dirty_ui();
+}
+
+/// The ghost after the input line, or None.
+pub fn ghost(id: u32) -> Option<String> {
+    with(id, |c| (!c.ghost.is_empty()).then(|| c.ghost.clone()))
 }
 
 pub fn set_active(id: u32, active: bool) {
@@ -1312,7 +1329,16 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, focused: bool) {
             rect.y as f32 + rect.h as f32 - pad_y(rect.h as f32, row_h) - row_h
         };
         if !c.prompt.is_empty() {
-            let line: String = format!("{}{}", c.prompt, c.input);
+            // The ghost follows the text, and only with the cursor at its
+            // end: one line, its newlines shown as spaces.
+            let input_len = c.input.chars().count();
+            let ghost: String = if c.cursor == input_len {
+                c.ghost.chars().map(|ch| if ch == '\n' || ch == '\t' { ' ' } else { ch }).collect()
+            } else {
+                String::new()
+            };
+            let line: String = format!("{}{}{}", c.prompt, c.input, ghost);
+            let ghost_from = c.prompt.chars().count() + input_len;
             let cursor_col = c.prompt.chars().count() + c.cursor;
             let x = rect.x as f32 + pad;
             let prompt_len = c.prompt.chars().count();
@@ -1339,9 +1365,20 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, focused: bool) {
             };
             let n_rows = mapped.len();
             let block_top = bottom - row_h * (n_rows as f32 - 1.0);
+            let ghost_ink = text::blend(theme.panel_bg, theme.text_ink, 0.45);
             for (i, (row, map)) in mapped.iter().enumerate() {
                 let y = block_top + row_h * i as f32;
-                text::draw_mono_line(fb, x, y, px, theme.text_ink, row);
+                if ghost.is_empty() {
+                    text::draw_mono_line(fb, x, y, px, theme.text_ink, row);
+                } else {
+                    // The typed cells in the body's ink and the ghost's in
+                    // its own, each with the other's cells left blank.
+                    let is_ghost = |s: &Option<usize>| matches!(s, Some(k) if *k >= ghost_from);
+                    let typed: String = row.chars().zip(map.iter()).map(|(ch, s)| if is_ghost(s) { ' ' } else { ch }).collect();
+                    let ghosted: String = row.chars().zip(map.iter()).map(|(ch, s)| if is_ghost(s) { ch } else { ' ' }).collect();
+                    text::draw_mono_line(fb, x, y, px, theme.text_ink, &typed);
+                    text::draw_mono_line(fb, x, y, px, ghost_ink, &ghosted);
+                }
                 // Re-ink the prompt span in accent (cheap: draw it again on
                 // top) — the cells at the row's start whose source char is
                 // still inside the prompt.
@@ -1700,6 +1737,43 @@ mod tests {
         set_active(id, false);
         draw(id, &mut fb, rect, true);
         assert!(count(&fb, theme.text_accent) < 40, "no cursor block when inactive");
+        clear(id);
+    }
+
+    /// A ghost after the input line (a suggestion at the REPL) draws in its
+    /// own dimmed ink, only while the cursor is at the line's end, and a
+    /// new input leaves it to the shell to take away.
+    #[test]
+    fn an_input_ghost_draws_dimmed_only_at_the_end() {
+        let id = 904;
+        clear(id);
+        let rect = Rect { x: 0, y: 0, w: 400, h: 80 };
+        let theme = crate::theme::get();
+        let paint = |cursor: usize| {
+            let mut fb = Framebuffer::new(400, 80);
+            set_input(id, "> ", "(+ 1", cursor);
+            draw(id, &mut fb, rect, false);
+            fb
+        };
+        let inked = |fb: &Framebuffer| fb.pixels.iter().filter(|&&p| p != theme.panel_bg).count();
+        let plain = paint(4);
+        let plain_inside = paint(1);
+        set_ghost(id, " 2)");
+        assert_eq!(ghost(id).as_deref(), Some(" 2)"));
+        let ghosted = paint(4);
+        assert!(inked(&ghosted) > inked(&plain) + 10, "the ghost draws after the text");
+        // …dimmer than the text: no pixel it adds is the body's full ink.
+        let added_full = ghosted
+            .pixels
+            .iter()
+            .zip(plain.pixels.iter())
+            .filter(|(g, p)| g != p && **g == theme.text_ink)
+            .count();
+        assert_eq!(added_full, 0, "the ghost is not in the text's ink");
+        assert_eq!(paint(1).pixels, plain_inside.pixels, "with the cursor inside the line it does not show");
+        assert_eq!(ghost(id).as_deref(), Some(" 2)"), "…and is kept");
+        set_ghost(id, "");
+        assert_eq!(ghost(id), None);
         clear(id);
     }
 

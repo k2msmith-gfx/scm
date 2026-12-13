@@ -136,6 +136,11 @@ The one running stops first; M-x remote-stop stops it."
   (let ((at (%editor-cursor (editor-pane-id))))
     (or (%lisp-package (%editor-text (editor-pane-id)) (car at) (cadr at)) (lisp-file-package))))
 
+(define (lisp-ask-package)
+  ; Where a name is asked about: at the REPL's line, the REPL's package (an
+  ; in-package typed there moves it); else the buffer's at the point.
+  (if (*at-repl?*) *sbcl-repl-package* (lisp-buffer-package)))
+
 (define (lisp-string s)
   ; S as a Common Lisp string literal: only \ and " are escaped there.
   (string-append "\""
@@ -176,7 +181,11 @@ The one running stops first; M-x remote-stop stops it."
 (define (lisp-ask conn call)
   ; CALL's value, READ — the server's helpers answer lists of strings —
   ; or #f when SBCL is busy, will not say, or says something unreadable.
-  (and (zero? (%remote-running conn))
+  ; Nor while a restart waits for its value: what is sent next IS the
+  ; value, and a question asked then (the REPL's hint, as the value is
+  ; typed) would be taken for it.
+  (and (not *sbcl-asking*)
+       (zero? (%remote-running conn))
        (guard (e (#t #f))
          (let ((r (%remote-eval conn call #f 5)))
            (and (eq? (%alist-ref r :status #f) 'ok)
@@ -277,15 +286,15 @@ error, and a REPL line whole when its brackets close."
                        (lambda (r) (k r) (sbcl-heard! r) (set! *lisp-hints-last* (cons #f '())) (when sent (lisp-warned! sent r)))))))
             (cons :complete
                   (lambda (prefix)
-                    (let ((names (lisp-ask conn (lisp-call "complete-in" (lisp-buffer-package) prefix))))
+                    (let ((names (lisp-ask conn (lisp-call "complete-in" (lisp-ask-package) prefix))))
                       (if (list? names) (filter string? names) '()))))
             (cons :doc
                   (lambda (name)
-                    (let ((d (lisp-ask conn (lisp-call "describe-in" (lisp-buffer-package) name))))
+                    (let ((d (lisp-ask conn (lisp-call "describe-in" (lisp-ask-package) name))))
                       (and (pair? d) (lisp-said (caddr d))))))
             (cons :signature
                   (lambda (name)
-                    (let ((d (lisp-ask conn (lisp-call "describe-in" (lisp-buffer-package) name))))
+                    (let ((d (lisp-ask conn (lisp-call "describe-in" (lisp-ask-package) name))))
                       (and (pair? d) (lisp-said (cadr d))))))
             (cons :prompt sbcl-prompt)
             (cons :whole? %lisp-complete?))
@@ -377,8 +386,9 @@ error, and a REPL line whole when its brackets close."
   (or (and (> *lisp-suggest-hints* 0)
            (sbcl-running?)
            (zero? (%remote-running (sbcl-conn)))
-           (let* ((pkg (lisp-buffer-package))
-                  (head (let ((h (%editor-head (editor-pane-id)))) (and h (string-downcase (%text h)))))
+           (let* ((pkg (lisp-ask-package))
+                  (head (let ((h (if (*at-repl?*) (form-head-before before) (%editor-head (editor-pane-id)))))
+                          (and h (string-downcase (%text h)))))
                   (word (substring before (editor-token-start before (string-length before)) (string-length before)))
                   (begun (if (>= (string-length word) 2)
                              (let ((names (lisp-ask (sbcl-conn) (lisp-call "complete-in" pkg word))))

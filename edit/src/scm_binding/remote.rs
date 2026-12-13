@@ -1779,6 +1779,30 @@ mod sbcl_tests {
             )
             .unwrap();
         assert!(prompt.contains("Defined in the running Lisp:\\n\\n(add-ball &key"), "{prompt}");
+        // At the REPL, the REPL's package: with the buffer in CL-USER and
+        // the REPL moved to VERBS-USER, TAB, the hint and the suggester's
+        // hints are VERBS-USER's.
+        s.call(&format!("(open-path \"{}\")", path(&plain)));
+        s.call("(repl)");
+        let typed = |s: &mut super::super::standalone::Session, text: &str| {
+            for c in text.chars() {
+                s.text(&c.to_string());
+            }
+        };
+        typed(&mut s, "(in-package :verbs-user)");
+        s.key("return");
+        assert!(s.settle(30.0));
+        assert_eq!(s.eval_to_string("(repl-prompt)").unwrap(), "\"VERBS-USER> \"");
+        assert_eq!(s.eval_to_string("(lisp-ask-package)").unwrap(), "\"VERBS-USER\"");
+        let pool = s.eval_to_string("(*input-symbols*)").unwrap();
+        assert!(pool.contains("\"add-ball\""), "the REPL's pool is its package's");
+        typed(&mut s, "(add-ball ");
+        assert_eq!(echo(), "(add-ball &key (at '(0 0 0)) (radius 1) name)", "the hint at the REPL");
+        let hints = s.eval_to_string("(lisp-suggest-hints \"(add-ball \")").unwrap();
+        assert!(hints.contains("(add-ball &key"), "{hints}");
+        s.key("C-g");
+        s.call("(focus-scene-editor)");
+        assert_eq!(s.eval_to_string("(lisp-ask-package)").unwrap(), "\"COMMON-LISP-USER\"", "the buffer's, from the buffer");
         s.call("(sbcl-stop)");
         // With no SBCL running, nothing is said and nothing is started.
         assert_eq!(s.eval_to_string("(lisp-suggest-hints \"(add-b\")").unwrap(), "()");

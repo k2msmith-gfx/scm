@@ -128,7 +128,10 @@ order: the `Package:` of an Emacs mode line on its first line
 (`;;;; -*- Package: CL-RAY-USER -*-`); the package of the first rule in
 `*lisp-file-packages*`, `(DIRECTORY . PACKAGE)`, whose directory holds the
 file; else `CL-USER`. Sends (a whole buffer's too), completion, describe,
-the argument hint, `M-.` and the suggester's hints all ask there.
+the argument hint, `M-.` and the suggester's hints all ask there. **At the
+REPL's line they ask in the REPL's package** (`lisp-ask-package`), which an
+`(in-package …)` typed there moves, and the line shows the argument hint
+of the form being typed as a buffer does.
 
 **The language is `lisp`, the backend is SBCL.** Nothing in the language
 file is SBCL's; everything in `serve.lisp` may be. A second implementation

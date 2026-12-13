@@ -166,6 +166,7 @@
   "Drop the suggestion showing, and the one asked for: C-g and Escape."
   (when-let ((eid (editor-pane-id)))
     (when (%editor-ghost eid) (%editor-set-ghost eid "")))
+  (when *edit* (%pane-set-ghost (%edit :pane) ""))
   (suggest-cancel)
   #f)
 
@@ -260,6 +261,8 @@
   (and (equal? key *suggest-asked*)
        (begin
          (set! *suggest-asked* #f)
+         (if (and (pair? key) (eq? (car key) 'repl))
+           (suggest-repl-show key text)
          (match (editor-text+point)
            ((now point)
             (and (string? text)
@@ -282,7 +285,7 @@
                           (%editor-set-ghost (editor-pane-id) shown)
                           (when (and (pair? undefined) (eq? *suggest-undefined* :note))
                             (echo "suggestion: nothing here defines " (string-join undefined ", ")))
-                          #t)))))))))
+                          #t))))))))))
 
 ; ── The typing path (09-complete calls these round an insert or a
 ;    backspace) ─────────────────────────────────────────────────────────────
@@ -311,6 +314,134 @@
            (%editor-set-ghost eid (substring ghost (string-length typed) (string-length ghost)))
            (begin (suggest-cancel) (suggest-ask)))))
       (_ #f))))
+
+; ── At the REPL's line ─────────────────────────────────────────────────────
+; The REPL's line is asked for as a buffer is (Kevin, 2026-12-12: completion,
+; the argument hint and the suggester at the REPL too), and the answer is
+; shown dimmed after the line (%pane-set-ghost). It is asked for ONE line,
+; the rest of the expression being typed; what it is sent before the line
+; is the host's (*suggest-repl*): the REPL's recent history and a form
+; still pending. TAB takes it, C-g drops it, typing what it says keeps the
+; rest, and anything else asks again. The mode, its languages and its
+; source are the buffer's.
+;
+; `*suggest-repl*` is a FORWARD HOOK the host answers: while the keyboard is
+; at its REPL's line, (PANE . CONTEXT), else #f.
+(define *suggest-repl* (lambda () #f))
+; How far an answer goes at the REPL, the last line of its prompt (the
+; rest is *suggest-system-head*, below).
+(define *suggest-repl-asks*
+  "The cursor is at a REPL's prompt, after the lines typed there before: complete the expression being typed, on ONE line, closing the brackets it leaves open, and stop.")
+(define *suggest-repl-last* "")     ; the line's text when last heard
+
+(define (suggest-repl-here)
+  ; (PANE BEFORE) where a suggestion may be asked for or shown at the
+  ; REPL's line now -- the mode on, a language it applies in, no menu up,
+  ; the cursor at the end of a line with something on it -- else #f.
+  (and (suggest-on?)
+       *suggest-source*
+       *edit*
+       (member (suggest-language) *suggest-languages*)
+       (not (%edit :comp))
+       (= (%edit :cursor) (string-length (%edit :text)))
+       (not (string=? (string-trim-both (%edit :text)) ""))
+       (match (*suggest-repl*)
+         ((pane . context) (list pane (string-append context (%edit :text))))
+         (_ #f))))
+
+(define (suggest-repl-ask)
+  (match (suggest-repl-here)
+    ((pane before)
+     (let ((key (list 'repl pane (%edit :text))))
+       (set! *suggest-asked* key)
+       (suggest-source :ask
+                       (list (cons :key key)
+                             (cons :file "the REPL")
+                             (cons :language (suggest-language))
+                             (cons :repl #t)
+                             (cons :before before)
+                             (cons :after "")
+                             (cons :hints (let ((hints (assoc (suggest-language) *suggest-hints*)))
+                                            (if hints ((cdr hints) before) '())))))))
+    (_ #f)))
+
+(define (suggest-one-line text)
+  ; TEXT on one line: each line break and the indent after it, a space.
+  (let loop ((cs (string->list text)) (out '()) (broke #f))
+    (cond ((null? cs) (list->string (reverse out)))
+          ((char=? (car cs) #\newline) (loop (cdr cs) out #t))
+          ((and broke (memv (car cs) '(#\space #\tab))) (loop (cdr cs) out #t))
+          (broke (loop (cdr cs) (cons (car cs) (cons #\space out)) #f))
+          (else (loop (cdr cs) (cons (car cs) out) #f)))))
+
+(define (suggest-repl-show key text)
+  ; Show TEXT, a source's answer to the REPL's request KEY, if the line is
+  ; still as it was asked from. Returns whether it shows.
+  (match key
+    ((_ pane line)
+     (and (string? text)
+          *edit*
+          (equal? (%edit :pane) pane)
+          (equal? (%edit :text) line)
+          (match (suggest-repl-here)
+            ((_ before)
+             (let ((shown (suggest-one-line (suggest-trim text before ""))))
+               (if (zero? (string-length shown))
+                 (begin (suggest-log "nothing-fit" "repl") #f)
+                 (begin
+                   (set! *suggest-shown* (+ *suggest-shown* 1))
+                   (suggest-log "shown" 1 "lines" "repl")
+                   (%pane-set-ghost pane shown)
+                   #t))))
+            (_ #f))))
+    (_ #f)))
+
+(define (suggest-repl-changed text)
+  "The REPL's line is now TEXT (its on-change): what was typed through a
+  suggestion keeps the rest of it; anything else drops it and asks again."
+  (let ((was *suggest-repl-last*))
+    (set! *suggest-repl-last* text)
+    (unless (equal? was text)
+      (match (*suggest-repl*)
+        ((pane . _)
+         (let* ((ghost (%pane-ghost pane))
+                (typed (and ghost (string-prefix? was text)
+                            (substring text (string-length was) (string-length text)))))
+           (if (and typed
+                    (string-prefix? typed ghost)
+                    (< (string-length typed) (string-length ghost)))
+             (%pane-set-ghost pane (substring ghost (string-length typed) (string-length ghost)))
+             (begin
+               (when ghost (%pane-set-ghost pane ""))
+               (suggest-cancel)
+               (suggest-repl-ask)))))
+        (_ #f)))))
+
+(set! *input-take*
+  (lambda ()
+    ; TAB at an input line: the whole ghost into the line. #f with none.
+    (and *edit*
+         (= (%edit :cursor) (string-length (%edit :text)))
+         (let* ((pane (%edit :pane))
+                (ghost (%pane-ghost pane)))
+           (and ghost
+                (begin
+                  (suggest-cancel)
+                  (%pane-set-ghost pane "")
+                  (set! *suggest-taken* (+ *suggest-taken* 1))
+                  (suggest-log "taken" "repl")
+                  ; Heard as the line's own text: taking it asks nothing.
+                  (set! *suggest-repl-last* (string-append (%edit :text) ghost))
+                  (edit-insert ghost)
+                  #t))))))
+
+(set! *input-dismiss*
+  (lambda ()
+    ; C-g at an input line: the ghost goes, and the request with it.
+    (and *edit*
+         (let ((ghost (%pane-ghost (%edit :pane))))
+           (suggest-cancel)
+           (and ghost (begin (%pane-set-ghost (%edit :pane) "") #t))))))
 
 ; ── The keys ───────────────────────────────────────────────────────────────
 ; Once ALL of a suggestion is taken, the cursor goes past the closing
@@ -504,7 +635,9 @@
                    (append (list "model" *suggest-model*
                                  "delay" (number->string *suggest-delay*)
                                  "stop" (number->string *suggest-stop-lines*)
-                                 "system" (suggest-system (%alist-ref request :language "")))
+                                 "system" (if (%alist-ref request :repl #f)
+                                              (string-append *suggest-system-head* *suggest-repl-asks*)
+                                              (suggest-system (%alist-ref request :language ""))))
                            (if *suggest-bin* (list "bin" *suggest-bin*) '())
                            (append-map (lambda (a) (list "arg" a)) *suggest-model-args*)))
                  (%alist-ref request :key #f))))))

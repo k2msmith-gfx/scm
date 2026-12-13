@@ -111,6 +111,23 @@ prim! {
 }
 
 prim! {
+    /// `(%pane-set-ghost id text)` — show TEXT dimmed after the input
+    /// line's text while its cursor is at the end (a suggestion at the
+    /// REPL, 28-suggest); no TEXT, or "", takes it away.
+    "%pane-set-ghost", fn pane_set_ghost(id: num, ghost: opt_text) {
+        crate::textpane::set_ghost(id as u32, &ghost.unwrap_or_default());
+        Out::Nil
+    }
+}
+
+prim! {
+    /// `(%pane-ghost id)` — the ghost after the input line, or #f.
+    "%pane-ghost", fn pane_ghost(id: num) {
+        crate::textpane::ghost(id as u32).map_or(Out::Nil, Out::Text)
+    }
+}
+
+prim! {
     /// `(%set-text-size px)` — the text panes' font size in pixels, clamped to
     /// sanity; px below the minimum (e.g. 0) just reads. Returns the size in
     /// effect.
@@ -301,6 +318,8 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         pane_remove_row::install(interp)?,
         pane_reveal_row::install(interp)?,
         pane_set_input::install(interp)?,
+        pane_set_ghost::install(interp)?,
+        pane_ghost::install(interp)?,
         pane_row_at::install(interp)?,
         pane_line_at::install(interp)?,
         pane_row_style::install(interp)?,

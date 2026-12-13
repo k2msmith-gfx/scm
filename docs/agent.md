@@ -328,6 +328,18 @@ the buffer's package (see `docs/sbcl-plan.md`: a cl-ray scene, which has
 no `in-package`, needs a mode line or a `*lisp-file-packages*` rule to be
 in `CL-RAY-USER`).
 
+**At the REPL** (2026-12-12) it works as in a buffer, one line at a time:
+at the end of the REPL's line a pause asks for the rest of the expression
+being typed, which shows dimmed after it; TAB takes it, C-g drops it and
+keeps the line, typing what it says keeps the rest. A request is sent the
+REPL's last `*repl-suggest-history*` lines (8) and any form still pending
+before the line, and, in Common Lisp, the running SBCL's signatures, asked
+in the REPL's package. An answer over several lines shows on one. The
+REPL's line also shows the argument hint of the form being typed in the
+echo area, from whatever the REPL evaluates in, and its TAB completes in
+the REPL's package (an `(in-package …)` typed there moves it), not the
+buffer's.
+
 **A name nothing defines.** In a Scheme buffer whose sends have an image
 to go to, a suggestion is judged as the buffer's own warnings would judge
 it once taken, and if it calls something nothing defines the echo area

@@ -153,6 +153,17 @@
 ; function sent from the buffer did not complete at the REPL).
 (define *input-symbols* (lambda () (symbol-candidates)))
 
+; A suggestion at an input line (28-suggest, at the REPL), as FORWARD
+; HOOKS: TAB asks `*input-take*` first, which takes one showing and answers
+; #t; C-g asks `*input-dismiss*`, which drops one showing and answers #t.
+(define *input-take* (lambda () #f))
+; Is the keyboard at the REPL's line? A FORWARD HOOK the host answers (the
+; standalone's REPL is pane 2): what is asked from there -- completion, the
+; argument hint, a suggestion -- is asked in the REPL's package, not the
+; buffer's (27-lisp).
+(define *at-repl?* (lambda () #f))
+(define *input-dismiss* (lambda () #f))
+
 (define (command-candidates)
   "Callable, non-internal bindings — what M-x completes over."
   (append-map
@@ -337,6 +348,7 @@
   ;; after every edit; ON-CANCEL runs when the prompt is abandoned (C-g,
   ;; Escape) — the incremental search puts the cursor back.
   (%clear-completions)
+  (%pane-set-ghost pane "")
   (let ((init (or initial "")))
     (set! *edit*
       (%make-state :pane pane
@@ -434,6 +446,8 @@
     ; A :plain prompt (a search, a replacement) takes text as typed: TAB
     ; completes nothing there.
     ((eq? (%edit :source) :plain) #f)
+    ; A suggestion showing, and no menu up: TAB takes it.
+    ((and (not (%edit :comp)) (*input-take*)) #t)
     (else (edit-tab-complete))))
 
 (define (edit-tab-complete)
@@ -489,6 +503,8 @@
 (define (edit-quit)
   (unless (equal? (%edit :pane) (mini-id)) (echo-clear))
   (cond ((%edit :comp) (comp-close))
+    ; A suggestion showing: C-g drops it, and only it (28-suggest).
+    ((*input-dismiss*) #t)
     ; The editor's own C-g first — the REPL's abandons a pending form (see
     ; edit-start's ON-QUIT) — then, in the MINIBUFFER, the prompt itself:
     ; C-g aborts it, as in Emacs (Kevin, 2026-11-13; it cleared the line

@@ -206,6 +206,44 @@
              (line (first-line body)))
         (if (string-prefix? "(" line) line (first-line d))))))
 
+(define (form-head-before text)
+  "The head of the innermost form TEXT leaves open — `add-sphere` in
+  `(add-sphere :at (list 1` — or #f: what the argument hint is of where
+  there is no editor pane to ask (the REPL's line). Strings, `;` comments,
+  `#\\x` characters and `|…|` names are passed over."
+  (define n (string-length text))
+  (define (name-end i)
+    (let loop ((j i))
+      (if (and (< j n) (not (memv (string-ref text j) '(#\space #\tab #\newline #\( #\) #\[ #\] #\" #\; #\'))))
+          (loop (+ j 1))
+          j)))
+  (let loop ((i 0) (open '()))
+    (if (>= i n)
+        (and (pair? open)
+             (let* ((from (+ (car open) 1))
+                    (end (name-end from)))
+               (and (> end from) (substring text from end))))
+        (let ((c (string-ref text i)))
+          (cond ((char=? c #\")
+                  (let str ((j (+ i 1)))
+                    (cond ((>= j n) (loop n open))
+                          ((char=? (string-ref text j) #\\) (str (+ j 2)))
+                          ((char=? (string-ref text j) #\") (loop (+ j 1) open))
+                          (else (str (+ j 1))))))
+                ((char=? c #\|)
+                  (let bar ((j (+ i 1)))
+                    (cond ((>= j n) (loop n open))
+                          ((char=? (string-ref text j) #\|) (loop (+ j 1) open))
+                          (else (bar (+ j 1))))))
+                ((char=? c #\;)
+                  (let line ((j i))
+                    (if (and (< j n) (not (char=? (string-ref text j) #\newline))) (line (+ j 1)) (loop j open))))
+                ((and (char=? c #\#) (< (+ i 1) n) (char=? (string-ref text (+ i 1)) #\\))
+                  (loop (+ i 3) open))
+                ((memv c '(#\( #\[)) (loop (+ i 1) (cons i open)))
+                ((memv c '(#\) #\])) (loop (+ i 1) (if (pair? open) (cdr open) open)))
+                (else (loop (+ i 1) open)))))))
+
 (define (editor-eldoc)
   "Echo the enclosing form's signature when its head changed under typing.
   In a language that is not Scheme its backend is asked (:eldoc), which

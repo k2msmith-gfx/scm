@@ -391,7 +391,46 @@ the shell's own (edit/scm/)?"
   (%focus-pane 2)
   (set! *focus-held* #t)
   (set! *repl-prompt-shown* (repl-prompt))
-  (edit-start 2 *repl-prompt-shown* repl-submit :history (lambda () *repl-history*)))
+  (set! *repl-hint-head* #f)
+  (set! *suggest-repl-last* "")
+  (edit-start 2 *repl-prompt-shown* repl-submit :history (lambda () *repl-history*) :on-change repl-typed))
+
+; AT THE REPL'S LINE, AS IN A BUFFER (Kevin, 2026-12-12: "is completion and
+; suggestor available in the repl?"): TAB completes in the REPL's own
+; package (27-lisp's lisp-ask-package), the echo area shows the argument
+; hint of the form being typed, and suggestions are asked for (28-suggest).
+(set! *at-repl?* (lambda () (and *edit* (equal? (%edit :pane) 2) (equal? (%typing-pane) 2))))
+
+(define *repl-suggest-history* 8)   ; how many earlier lines a suggestion is sent
+
+(set! *suggest-repl*
+  (lambda ()
+    (and (*at-repl?*)
+         (cons 2 (string-append
+                   (apply string-append
+                          (map (lambda (l) (string-append l "\n"))
+                               (reverse (let ((h *repl-history*))
+                                          (if (> (length h) *repl-suggest-history*) (take h *repl-suggest-history*) h)))))
+                   *repl-pending*)))))
+
+(define *repl-hint-head* #f)        ; the head the hint was last shown for
+
+(define (repl-hint text)
+  ; The argument hint of the form open at the cursor, from the REPL's
+  ; backend, when its head has changed -- nothing where the backend has no
+  ; signatures to give (an SBCL not started yet).
+  (let ((head (form-head-before (string-append *repl-pending* (substring text 0 (%edit :cursor))))))
+    (unless (equal? head *repl-hint-head*)
+      (set! *repl-hint-head* head)
+      (when head
+        (when-let ((sig-of (backend-op (repl-backend) :signature)))
+          (when-let ((sig (sig-of head)))
+            (echo sig)))))))
+
+(define (repl-typed text)
+  ; The REPL's line changed to TEXT: the hint, then a suggestion.
+  (guard (e (#t #f)) (repl-hint text))
+  (suggest-repl-changed text))
 
 ; THE PROMPT FOLLOWS THE BUFFER (Kevin, 2026-11-23: "when the buffer
 ; language changes, the repl should refresh with the new prompt and it

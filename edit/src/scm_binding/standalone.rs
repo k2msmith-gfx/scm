@@ -626,6 +626,98 @@ mod tests {
         assert_eq!(s.eval_to_string("(%editor-ghost 1)").unwrap(), "#f", "no text takes it away");
     }
 
+    /// At the REPL's line, as in a buffer (Kevin, 2026-12-12: "is completion
+    /// and suggestor available in the repl?"): the argument hint of the form
+    /// being typed shows in the echo area; a suggestion is asked for at the
+    /// line's end, with the earlier lines, and shown dimmed after it; typing
+    /// what it says keeps the rest; TAB takes it and asks nothing more; C-g
+    /// drops it and keeps the line; off, nothing is asked.
+    #[test]
+    fn the_repl_line_has_the_hint_and_suggestions() {
+        let dir = std::env::temp_dir().join(format!("edit-repl-suggest-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = dir.to_string_lossy().replace('\\', "/");
+        let file = format!("{dir}/a.scm");
+        std::fs::write(&file, "(define (f x) x)\n").unwrap();
+        crate::editorpane::set_vi(false);
+        app::resize(900, 600, 1.0);
+        let mut s = Session::boot(None, std::slice::from_ref(&file)).expect("boot");
+        s.call(&format!(
+            r#"(set! *suggest-file* "{dir}/suggest.scm")
+               (set! *suggest-log-file* #f)
+               (set! *suggest-read* #f)
+               (set! *suggest-states* (make-hash-table equal?))
+               (define asked '())
+               (define answer " 2)")
+               (set! *suggest-source*
+                 (lambda (op . args)
+                   (case op
+                     ((:ask) (set! asked (cons (car args) asked))
+                             (suggest-answer (cdr (assq :key (car args))) answer))
+                     (else #f))))
+               (define (sq x) "(sq x)  ->  X times X" (* x x))"#
+        ));
+        let n = |s: &mut Session, what: &str| s.eval_to_string(what).unwrap();
+        let ghost = |s: &mut Session| s.eval_to_string("(%pane-ghost 2)").unwrap();
+        let line = |_: &mut Session| crate::textpane::input(2).0;
+        let echo = || crate::textpane::lines(crate::app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        let typed = |s: &mut Session, text: &str| {
+            for c in text.chars() {
+                s.text(&c.to_string());
+            }
+        };
+        s.call("(repl)");
+        assert_eq!(n(&mut s, "(*at-repl?*)"), "#t");
+
+        // The hint: the form's head, as the REPL's image has it.
+        typed(&mut s, "(sq ");
+        assert_eq!(echo(), "(sq x)  ->  X times X");
+        assert_eq!(n(&mut s, "(length asked)"), "0", "nothing is asked while the mode is off");
+        assert_eq!(ghost(&mut s), "#f");
+        s.key("C-g");
+        assert_eq!(line(&mut s), "", "C-g with no suggestion clears the line, as before");
+
+        // On, an earlier line, then a line ending: asked, with the earlier
+        // line before it, for one line, and shown after the line.
+        s.call("(suggest-mode #t)");
+        s.call("(set! *repl-history* (list \"(define y 1)\"))");
+        typed(&mut s, "(+ 1");
+        let asked = n(&mut s, "(length asked)").parse::<u32>().unwrap();
+        assert!(asked >= 1);
+        assert_eq!(n(&mut s, "(cdr (assq :before (car asked)))"), "\"(define y 1)\\n(+ 1\"");
+        assert_eq!(n(&mut s, "(cdr (assq :repl (car asked)))"), "#t");
+        assert!(n(&mut s, "(suggest-prompt (car asked))").contains("file: the REPL (scheme)"));
+        assert_eq!(ghost(&mut s), "\" 2)\"");
+        // Typing what it says keeps the rest, and asks nothing.
+        typed(&mut s, " ");
+        assert_eq!(ghost(&mut s), "\"2)\"");
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), asked);
+        // TAB takes it, and asks nothing more.
+        s.key("tab");
+        assert_eq!(line(&mut s), "(+ 1 2)");
+        assert_eq!(ghost(&mut s), "#f");
+        assert_eq!(n(&mut s, "(length asked)").parse::<u32>().unwrap(), asked);
+        // Something else typed asks again; C-g drops what shows, line kept.
+        s.key("backspace");
+        assert_eq!(ghost(&mut s), "\" 2)\"", "asked again, and an answer of several lines would show as one");
+        s.key("C-g");
+        assert_eq!(ghost(&mut s), "#f");
+        assert_eq!(line(&mut s), "(+ 1 2", "C-g dropped only the suggestion");
+        // An answer over lines shows on one.
+        s.call("(set! answer \"\\n   2\\n   3)\")");
+        typed(&mut s, " ");
+        assert_eq!(ghost(&mut s), "\" 2 3)\"");
+        // Return runs the line; the next prompt starts with no suggestion.
+        s.key("C-g");
+        s.call("(set! answer \")\")");
+        typed(&mut s, ")");
+        s.key("return");
+        assert_eq!(ghost(&mut s), "#f");
+        assert_eq!(line(&mut s), "");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Suggestions as you type, round a source that answers at once
     /// (docs/suggest-plan.md, G2): the switch and where it is kept, when a
     /// suggestion is asked for and when it is not, typing through one, and
