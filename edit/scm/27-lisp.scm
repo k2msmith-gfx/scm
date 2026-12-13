@@ -80,11 +80,61 @@ The one running stops first; M-x remote-stop stops it."
   (sbcl-start))
 
 ; ── The buffer's package ───────────────────────────────────────────────────
+; A file read before any (in-package …) of its own is read in the package
+; its loader gives it, which the file may not say: cl-ray's scene files have
+; none, and its `cl-ray` command loads them in CL-RAY-USER, so in CL-USER
+; their verbs name nothing and neither complete nor show their arguments
+; (Kevin, 2026-12-12). Where a file starts is, in order: the package its
+; first line names as Emacs's does, `;;; -*- Package: CL-RAY-USER -*-`;
+; the package of the first rule here whose directory holds the file,
+; (DIRECTORY . PACKAGE), the directory as written (`~` is home); else
+; CL-USER. A rule for user config: (set! *lisp-file-packages* (cons
+; '("~/devel/cl-ray/scenes/" . "CL-RAY-USER") *lisp-file-packages*)).
+(define *lisp-file-packages* '())
+
+(define (lisp-mode-line-package text)
+  ; The Package: of TEXT's first line's -*- … -*-, upper case, else #f:
+  ; `Package: CL-RAY-USER`, `package: #:cl-ray-user;` and `Package: :foo`.
+  (let* ((nl (string-contains text "\n"))
+         (line (string-downcase (substring text 0 (or nl (string-length text)))))
+         (n (string-length line))
+         (open (string-contains line "-*-"))
+         (key (and open (string-contains line "package:" open))))
+    (and key
+         (let* ((from (let skip ((i (+ key 8)))
+                        (if (and (< i n) (memv (string-ref line i) '(#\space #\tab))) (skip (+ i 1)) i)))
+                (end (let scan ((i from))
+                       (if (or (= i n)
+                               (memv (string-ref line i) '(#\; #\space #\tab))
+                               (string-prefix? "-*-" (substring line i n)))
+                           i
+                           (scan (+ i 1)))))
+                (name (substring line from end))
+                (name (cond ((string-prefix? "#:" name) (substring name 2 (string-length name)))
+                            ((string-prefix? ":" name) (substring name 1 (string-length name)))
+                            (else name))))
+           (and (not (string=? name "")) (string-upcase name))))))
+
+(define (lisp-file-package)
+  ; The package the active buffer's file starts in: see above.
+  (or (lisp-mode-line-package (%text (%editor-text (editor-pane-id))))
+      (let ((path (buffer-path (%editor-active-buffer (editor-pane-id)))))
+        (and path
+             (let loop ((rules *lisp-file-packages*))
+               (match rules
+                 (() #f)
+                 (((dir . pkg) . rest)
+                   (let ((dir (expand-home dir)))
+                     (if (string-prefix? (if (string-suffix? "/" dir) dir (string-append dir "/")) path)
+                         pkg
+                         (loop rest))))))))
+      "COMMON-LISP-USER"))
+
 (define (lisp-buffer-package)
   ; The package a send from the point is read in: the nearest
-  ; (in-package …) above it, else CL-USER.
+  ; (in-package …) above it, else the one the file starts in.
   (let ((at (%editor-cursor (editor-pane-id))))
-    (or (%lisp-package (%editor-text (editor-pane-id)) (car at) (cadr at)) "COMMON-LISP-USER")))
+    (or (%lisp-package (%editor-text (editor-pane-id)) (car at) (cadr at)) (lisp-file-package))))
 
 (define (lisp-string s)
   ; S as a Common Lisp string literal: only \ and " are escaped there.
@@ -101,13 +151,14 @@ The one running stops first; M-x remote-stop stops it."
                  ")"))
 
 ; A send from a buffer runs in that buffer's package; a whole buffer or a
-; file starts where its text starts, in CL-USER, until its own in-package.
+; file starts where its text starts, in the package the file starts in
+; (CL-USER unless it says otherwise), until its own in-package.
 (hash-table-set! *language-send-wrap* "lisp"
   (lambda (run label)
     ; Which file's forms these are, for the warnings said of them (L6).
     (let ((path (buffer-path (%editor-active-buffer (editor-pane-id)))))
       (when path (set! *lisp-sends* (append *lisp-sends* (list (cons path run))))))
-    (lisp-call "in" (if (member label '("buffer" "file")) "COMMON-LISP-USER" (lisp-buffer-package)) run)))
+    (lisp-call "in" (if (member label '("buffer" "file")) (lisp-file-package) (lisp-buffer-package)) run)))
 
 ; ── The compiler's warnings, marked at their forms (L6) ────────────────────
 ; What SBCL's compiler says of a form as it is sent — an undefined
@@ -223,7 +274,7 @@ error, and a REPL line whole when its brackets close."
                                            (if (string-contains src (lisp-string (cdr s))) s (loop))))))))
                       ((backend-op base :eval-async)
                        src
-                       (lambda (r) (k r) (sbcl-heard! r) (when sent (lisp-warned! sent r)))))))
+                       (lambda (r) (k r) (sbcl-heard! r) (set! *lisp-hints-last* (cons #f '())) (when sent (lisp-warned! sent r)))))))
             (cons :complete
                   (lambda (prefix)
                     (let ((names (lisp-ask conn (lisp-call "complete-in" (lisp-buffer-package) prefix))))
@@ -288,6 +339,77 @@ error, and a REPL line whole when its brackets close."
               (cons :complete (lambda (prefix) (buffer-words (%editor-text (editor-pane-id)) "-*+!?<>=/%&:")))
               (cons :doc (lambda (name) #f))
               (cons :signature (lambda (name) #f))))))
+
+; ── What the suggester is told (28-suggest) ───────────────────────────────
+; A model knows Common Lisp and nothing of what is loaded into the SBCL:
+; asked to go on with `(add-sphere `, it guessed at cl-ray's arguments
+; (Kevin, 2026-12-12). The SBCL that is running knows them, so a request
+; from a Lisp buffer carries, as the running Lisp has them, the signatures
+; of the names in play there: the form the cursor is in (with all of its
+; documentation, a verb's parameter block), the names the word being typed
+; begins, and the operators called above the cursor, the nearest first.
+; None of the standard language's (the model has those), none when no SBCL
+; runs or it is busy, and nothing is started to ask.
+(define *lisp-suggest-hints* 30)   ; at most this many names; 0 sends none
+
+(define (lisp-called-names text)
+  ; The names TEXT calls, `(name`, the last called first, each once.
+  (define (name-char? c)
+    (not (or (char-whitespace? c) (memv c '(#\( #\) #\' #\" #\` #\, #\; #\|)))))
+  (define n (string-length text))
+  (let loop ((i 0) (out '()))
+    (let ((open (let find ((j i)) (cond ((>= j n) #f) ((char=? (string-ref text j) #\() j) (else (find (+ j 1)))))))
+      (if (not open)
+          (lisp-distinct out)
+          (let ((end (let scan ((j (+ open 1)))
+                       (if (and (< j n) (name-char? (string-ref text j))) (scan (+ j 1)) j))))
+            (let ((name (substring text (+ open 1) end)))
+              (loop end
+                    (if (and (> (string-length name) 1)
+                             (not (char-numeric? (string-ref name 0)))
+                             (not (memv (string-ref name 0) '(#\: #\# #\& #\.))))
+                        (cons (string-downcase name) out)
+                        out))))))))
+
+(define (lisp-suggest-hints before)
+  ; What a request from a Lisp buffer says of the running Lisp: a list of
+  ; "signature\ndocumentation" strings, or '().
+  (or (and (> *lisp-suggest-hints* 0)
+           (sbcl-running?)
+           (zero? (%remote-running (sbcl-conn)))
+           (let* ((pkg (lisp-buffer-package))
+                  (head (let ((h (%editor-head (editor-pane-id)))) (and h (string-downcase (%text h)))))
+                  (word (substring before (editor-token-start before (string-length before)) (string-length before)))
+                  (begun (if (>= (string-length word) 2)
+                             (let ((names (lisp-ask (sbcl-conn) (lisp-call "complete-in" pkg word))))
+                               (if (list? names) (take-at-most (filter string? names) 12) '()))
+                             '()))
+                  (tail (substring before (max 0 (- (string-length before) *suggest-send-before*)) (string-length before)))
+                  (names (take-at-most (lisp-distinct
+                                         (append (if head (list head) '()) begun (lisp-called-names tail)))
+                                       *lisp-suggest-hints*))
+                  (key (string-append pkg " " (string-join names " ")))
+                  (said (cond ((null? names) '())
+                              ((equal? key (car *lisp-hints-last*)) (cdr *lisp-hints-last*))
+                              (else (let ((said (lisp-ask (sbcl-conn) (lisp-call "hints-in" pkg (string-join names " ") "1"))))
+                                      (and (list? said)
+                                           (let ((said (filter string? said)))
+                                             (set! *lisp-hints-last* (cons key said))
+                                             said)))))))
+             said))
+      '()))
+
+; The last names asked of and what was said: typing within one form asks
+; the same, and a send (which may define something) forgets it.
+(define *lisp-hints-last* (cons #f '()))
+
+(define (take-at-most xs n)
+  (if (> (length xs) n) (take xs n) xs))
+
+(define (lisp-distinct xs)
+  ; XS without its repeats, each where it first comes.
+  (let ((seen (make-hash-table equal?)))
+    (filter (lambda (x) (if (hash-table-ref/default seen x #f) #f (begin (hash-table-set! seen x #t) #t))) xs)))
 
 ; ── SBCL's reader reads Lisp buffers (L4) ──────────────────────────────────
 ; The kernel marks a Lisp buffer's brackets itself (language/lisp.rs); what

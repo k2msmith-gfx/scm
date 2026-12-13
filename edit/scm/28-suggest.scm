@@ -183,7 +183,18 @@
                                              (or (buffer-path buf) (buffer-name buf))))
                                (cons :language (suggest-language))
                                (cons :before (substring text 0 point))
-                               (cons :after (substring text point (string-length text))))))))))
+                               (cons :after (substring text point (string-length text)))
+                               (cons :hints (let ((hints (assoc (suggest-language) *suggest-hints*)))
+                                              (if hints ((cdr hints) (substring text 0 point)) '()))))))))))
+
+; What a request says of the program it is for, by language: a procedure
+; of the text before the cursor answering a list of entries, each a
+; signature and what is documented of it, sent under the language's note.
+; A Lisp buffer's are its running SBCL's (27-lisp): the model knows the
+; standard language and not what is loaded, and guessed at a verb's
+; arguments without them.
+(define *suggest-hints*
+  (list (cons "lisp" lisp-suggest-hints)))
 
 ; ── What is shown of an answer ─────────────────────────────────────────────
 ; A chat model asked for bare code does not always give it bare (Kevin,
@@ -454,7 +465,7 @@
 ; one buffer answers for the next.
 (define *suggest-language-notes*
   '(("scheme" . "This is Scheme in the scm dialect, where :name is a keyword. Use only procedures and keyword arguments that the file shows to exist.")
-    ("lisp" . "This is Common Lisp, for SBCL. Use the standard language, and of anything else only what the file shows to exist.")
+    ("lisp" . "This is Common Lisp, for SBCL. Use the standard language, and of anything else only what the file shows to exist or what is listed below as defined in the running Lisp, with exactly the arguments and keywords listed there.")
     ("rust" . "This is Rust. Use the language and its standard library, and of anything else only what the file shows to exist.")))
 
 (define (suggest-prompt request)
@@ -467,6 +478,9 @@
       "file: " (or (%alist-ref request :file #f) "") " (" (%alist-ref request :language "") ")\n"
       (let ((note (assoc (%alist-ref request :language "") *suggest-language-notes*)))
         (if note (string-append (cdr note) "\n") ""))
+      (match (%alist-ref request :hints '())
+        (() "")
+        (hints (string-append "\nDefined in the running Lisp:\n\n" (string-join hints "\n\n") "\n")))
       "\n"
       "Answer with at most " (number->string *suggest-lines*) " lines.\n\n"
       (substring before from (string-length before))

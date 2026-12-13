@@ -41,7 +41,7 @@
 
 (defpackage :edit-serve
   (:use :cl)
-  (:export #:main #:in #:complete-in #:describe-in #:read-check #:definitions-in #:*break-on-error*
+  (:export #:main #:in #:complete-in #:describe-in #:hints-in #:read-check #:definitions-in #:*break-on-error*
            #:on-main-thread #:with-main-thread #:*main-thread-error*))
 
 (in-package :edit-serve)
@@ -159,16 +159,32 @@ letters of its own is written |Like This|."
         (string-downcase name))))
 
 (defun lambda-list-text (name list)
-  "\"(name a b &rest c)\": names lower case, and no package prefixes."
+  "\"(name a b &rest c)\": names lower case, and no package prefixes. A
+quoted default is written 'x, and of an optional or key parameter only
+what a caller needs: (radius 1) or radius, never its supplied-p variable."
   (labels ((walk (x)
              (cond ((and (symbolp x) (keywordp x)) (format nil ":~a" (string-downcase (symbol-name x))))
                    ((symbolp x) (string-downcase (symbol-name x)))
+                   ((and (consp x) (eq (car x) 'quote) (consp (cdr x)) (null (cddr x)))
+                    (format nil "'~a" (walk (cadr x))))
                    ((consp x) (format nil "(~{~a~^ ~})" (mapcar #'walk (proper-part x))))
                    (t (printed x))))
+           (parameter (x)
+             ;; (var default supplied-p) -> (var default); (var nil) -> var
+             (if (and (consp x) (listp (cdr x)) (symbolp (car x)))
+                 (let ((x (if (cddr x) (list (car x) (cadr x)) x)))
+                   (walk (if (and (cdr x) (null (cadr x))) (car x) x)))
+                 (walk x)))
            (proper-part (x)
              (loop for tail on x collect (car tail)
                    unless (listp (cdr tail)) collect '|.| and collect (cdr tail))))
-    (format nil "(~a~{ ~a~})" name (mapcar #'walk (proper-part list)))))
+    (let ((after-key nil))
+      (format nil "(~a~{ ~a~})" name
+              (mapcar (lambda (x)
+                        (when (member x '(&optional &key)) (setf after-key t))
+                        (when (member x '(&rest &body &aux &allow-other-keys)) (setf after-key nil))
+                        (if (and after-key (consp x)) (parameter x) (walk x)))
+                      (proper-part list))))))
 
 ;;; ---- the evaluating threads, for :interrupt -----------------------------
 
@@ -734,6 +750,45 @@ none — or NIL when it names nothing."
          (destructuring-bind (kind value signature doc) (describe-parts s)
            (declare (ignore value))
            (list kind (or signature "") (or doc ""))))))
+
+;;; ---- what the suggester is told (G7) -------------------------------------
+
+(defun split-names (text)
+  "TEXT's words, as split at spaces."
+  (loop with at = 0 and n = (length text)
+        for start = (position #\Space text :start at :test-not #'char=)
+        while start
+        collect (let ((end (or (position #\Space text :start start) n)))
+                  (prog1 (subseq text start end) (setf at end)))))
+
+(defun hints-in (package names whole)
+  "For the suggester: each of NAMES (a string of names, or a list of them)
+that names a function or macro
+seen from PACKAGE, and is not the standard language's, as its signature
+and its documentation -- all of it for the first WHOLE of them, its first
+line for the rest -- in the order given. The model knows Common Lisp; it
+does not know the verbs of what is loaded, and these are them."
+  (let ((*package* (package-named package))
+        (cl (find-package :common-lisp))
+        (out '())
+        (n 0)
+        (whole (if (stringp whole) (or (parse-integer whole :junk-allowed t) 0) whole)))
+    (dolist (name (if (stringp names) (split-names names) names) (nreverse out))
+      (let ((s (ignore-errors (find-named name))))
+        (when (and s (fboundp s) (not (special-operator-p s))
+                   (not (eq (symbol-package s) cl)))
+          (destructuring-bind (kind value signature doc) (describe-parts s)
+            (declare (ignore kind value))
+            (let* ((doc (or doc ""))
+                   (line (subseq doc 0 (or (position #\Newline doc) (length doc))))
+                   (text (if (< n whole)
+                             (subseq doc 0 (min (length doc) 2000))
+                             line)))
+              (incf n)
+              (push (if (plusp (length text))
+                        (format nil "~a~%~a" signature text)
+                        signature)
+                    out))))))))
 
 ;;; ---- M-.: where a name is defined (L5) ----------------------------------
 

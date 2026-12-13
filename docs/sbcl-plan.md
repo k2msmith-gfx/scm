@@ -119,6 +119,17 @@ found by the shell from the text. The REPL panel keeps its own, changed by
 typing `(in-package …)` at it. A package that does not exist yet falls
 back to `CL-USER` and the answer says so.
 
+**Above its first `in-package`, a file is in the package its loader gives
+it** (2026-12-12). cl-ray's scene files have no `in-package`; the `cl-ray`
+command loads them in `CL-RAY-USER`, so asked in `CL-USER` their verbs
+named nothing: no completion, no argument hint, and a send of
+`(add-sphere …)` was an undefined function. Where a file starts is, in
+order: the `Package:` of an Emacs mode line on its first line
+(`;;;; -*- Package: CL-RAY-USER -*-`); the package of the first rule in
+`*lisp-file-packages*`, `(DIRECTORY . PACKAGE)`, whose directory holds the
+file; else `CL-USER`. Sends (a whole buffer's too), completion, describe,
+the argument hint, `M-.` and the suggester's hints all ask there.
+
 **The language is `lisp`, the backend is SBCL.** Nothing in the language
 file is SBCL's; everything in `serve.lisp` may be. A second implementation
 would be a second server script, not a second language.

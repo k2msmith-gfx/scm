@@ -314,6 +314,20 @@ for the statement being typed, not the rest of the function, by a prompt
 of its own (`*suggest-systems*`); moving between a Rust buffer and a Lisp
 one starts a fresh `claude` for the first suggestion there.
 
+**In Common Lisp, the running SBCL's names.** A model knows the standard
+language and nothing of what is loaded, and asked to go on with
+`(add-sphere ` it guessed at cl-ray's arguments. So while an SBCL runs for
+the buffer and is idle, a request from a Lisp buffer carries the
+signatures, as that SBCL has them, of the names in play: the form the
+cursor is in, with all its documentation (a verb's parameter block); the
+names the word being typed begins; and the operators called above the
+cursor, nearest first — up to `*lisp-suggest-hints*` of them (30; 0 sends
+none), none of them the standard language's. Nothing is started to ask:
+with no SBCL running, a request is the text alone. The names are asked in
+the buffer's package (see `docs/sbcl-plan.md`: a cl-ray scene, which has
+no `in-package`, needs a mode line or a `*lisp-file-packages*` rule to be
+in `CL-RAY-USER`).
+
 **A name nothing defines.** In a Scheme buffer whose sends have an image
 to go to, a suggestion is judged as the buffer's own warnings would judge
 it once taken, and if it calls something nothing defines the echo area

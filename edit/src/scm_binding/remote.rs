@@ -1709,6 +1709,83 @@ mod sbcl_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A Lisp file with no in-package of its own -- a cl-ray scene, which
+    /// `cl-ray` loads in CL-RAY-USER -- starts in the package its mode line
+    /// names, else its directory's rule (*lisp-file-packages*), else
+    /// CL-USER; and its completion, argument hint, sends and the suggester's
+    /// hints all ask there. The hints are the running Lisp's signatures of
+    /// the names in play, the form's own with its documentation, and never
+    /// the standard language's. (Kevin, 2026-12-12: "the AI suggestor needs
+    /// to suggest parameters for actual cl-ray verbs"; "is completion
+    /// supposed to work for sbcl?")
+    #[test]
+    fn a_scene_file_starts_in_its_package_and_the_suggester_is_told_its_verbs() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-scene-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("scenes")).unwrap();
+        let verbs = dir.join("verbs.lisp");
+        std::fs::write(
+            &verbs,
+            "(defpackage :verbs (:use :cl) (:export #:add-ball))\n(in-package :verbs)\n\
+             (defun add-ball (&key (at '(0 0 0)) (radius 1 radius-p) name)\n  \"Add a ball.\n\n  :at  where\" (declare (ignore radius-p name)) (list at radius))\n\
+             (defpackage :verbs-user (:use :cl :verbs))\n",
+        )
+        .unwrap();
+        let path = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        s.call("(set! *sbcl-init* #f)");
+        s.call(&format!("(open-path \"{}\")", path(&verbs)));
+        s.call("(%pane-clear 2) (eval-buffer)");
+        assert!(s.settle(30.0), "the verbs load");
+        let echo = || crate::textpane::lines(crate::app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        let marked = dir.join("marked.lisp");
+        let ruled = dir.join("scenes").join("ruled.lisp");
+        std::fs::write(&marked, ";;;; -*- Mode: Lisp; Package: #:verbs-user -*-\n(add-ball :at 3)\n").unwrap();
+        std::fs::write(&ruled, ";;;; a scene\n(add-ball :at 3)\n").unwrap();
+        s.call(&format!("(set! *lisp-file-packages* (list (cons \"{}\" \"VERBS-USER\")))", path(&dir.join("scenes"))));
+        for (file, what) in [(&marked, "by its mode line"), (&ruled, "by its directory")] {
+            s.call(&format!("(open-path \"{}\")", path(file)));
+            assert_eq!(s.eval_to_string("(lisp-buffer-package)").unwrap(), "\"VERBS-USER\"", "{what}");
+            let pool = s.eval_to_string("(editor-candidates)").unwrap();
+            assert!(pool.contains("\"add-ball\""), "{what}: the pool is the package's: {pool}");
+            // The argument hint: the verb's lambda list, as a caller writes it.
+            s.call("(%editor-select 1 1 1 2) (editor-describe)");
+            assert_eq!(echo(), "(add-ball &key (at '(0 0 0)) (radius 1) name)", "{what}");
+            // A send runs there too.
+            s.call("(%pane-clear 2) (%editor-goto-line 1 1) (eval-defun)");
+            assert!(s.settle(30.0));
+            assert!(transcript().iter().any(|l| l == "=> (3 1)"), "{what}: {:?}", transcript());
+        }
+        // The rule does not reach a file beside the directory, nor the mode
+        // line a file without one.
+        let plain = dir.join("plain.lisp");
+        std::fs::write(&plain, "(add-ball :at 3)\n").unwrap();
+        s.call(&format!("(open-path \"{}\")", path(&plain)));
+        assert_eq!(s.eval_to_string("(lisp-buffer-package)").unwrap(), "\"COMMON-LISP-USER\"");
+        // The suggester is told the verb, documentation and all, where a
+        // scene is typing one; and nothing of CL's own.
+        s.call(&format!("(open-path \"{}\")", path(&ruled)));
+        let hints = s.eval_to_string("(lisp-suggest-hints \"(car '(1))\\n(add-b\")").unwrap();
+        assert!(hints.contains("(add-ball &key (at '(0 0 0)) (radius 1) name)\\nAdd a ball.\\n\\n  :at  where"), "{hints}");
+        assert!(!hints.contains("(car "), "CL's own are not sent: {hints}");
+        let prompt = s
+            .eval_to_string(
+                "(suggest-prompt (list (cons :file \"ruled.lisp\") (cons :language \"lisp\") (cons :before \"(add-b\") (cons :after \"\") \
+                 (cons :hints (lisp-suggest-hints \"(add-b\"))))",
+            )
+            .unwrap();
+        assert!(prompt.contains("Defined in the running Lisp:\\n\\n(add-ball &key"), "{prompt}");
+        s.call("(sbcl-stop)");
+        // With no SBCL running, nothing is said and nothing is started.
+        assert_eq!(s.eval_to_string("(lisp-suggest-hints \"(add-b\")").unwrap(), "()");
+        assert_eq!(s.eval_to_string("(sbcl-running?)").unwrap(), "#f");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// L7's exit criterion, through the editor: an error is a break, served
     /// at the REPL panel. USE-VALUE finishes the original send with its
     /// value; CONTINUE after a cerror; (break); an error inside a break and
