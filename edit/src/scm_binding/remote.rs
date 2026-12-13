@@ -109,6 +109,20 @@ struct Conn {
     child: Option<std::process::Child>,
 }
 
+/// A server this editor started dies with its connection, however the
+/// connection goes: `close`, `close_all` at exit, or the thread's
+/// connections dropped. `Child` itself kills nothing when dropped, and
+/// the tests, which never close what they start, left an SBCL serving
+/// per run, reparented to init (seven of them, 2026-12-12).
+impl Drop for Conn {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 thread_local! {
     static CONNS: RefCell<HashMap<u32, Conn>> = RefCell::new(HashMap::new());
     static NEXT: Cell<u32> = const { Cell::new(1) };
@@ -387,11 +401,8 @@ fn interrupt(addr: &str) {
 }
 
 fn close(id: u32) {
-    if let Some(mut conn) = CONNS.with(|c| c.borrow_mut().remove(&id))
-        && let Some(mut child) = conn.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
+    // Dropping it stops its server (Conn's Drop).
+    drop(CONNS.with(|c| c.borrow_mut().remove(&id)));
 }
 
 /// Stop every server this editor started — at exit, so a Scheme the editor
@@ -2023,6 +2034,49 @@ mod sbcl_tests {
         }
         assert_eq!(value(c, "(+ 1 1)").0, "2", "the server is still up");
         close(c);
+    }
+
+    /// A runaway send from a buffer is not hidden (2026-12-12: an endless
+    /// insertion-sort was the first send, SBCL's "running at" was the last
+    /// echo, and every send after it waited with nothing said): the first
+    /// send says it is running though it started SBCL, the next says it
+    /// waits behind it, the modeline counts them, and an interrupt frees
+    /// the one waiting.
+    #[test]
+    fn a_runaway_send_shows_and_the_sends_behind_it_say_they_wait() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-runaway-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("runaway.lisp");
+        std::fs::write(&file, "(loop)\n(+ 1 2)\n").unwrap();
+        s.call(&format!("(open-path \"{}\")", file.to_string_lossy().replace('\\', "/")));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f)");
+        let echo = || crate::textpane::lines(crate::app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        let runs = |s: &mut super::super::standalone::Session| s.eval_to_string("(buffer-runs-in (%editor-active-buffer 1))").unwrap();
+
+        s.call("(%editor-goto-line 1 0) (eval-defun)");
+        assert!(echo().contains(": running in sbcl at"), "the first send, which started SBCL: {:?}", echo());
+        assert!(runs(&mut s).ends_with(" · running\""), "{}", runs(&mut s));
+
+        s.call("(%editor-goto-line 1 1) (eval-defun)");
+        assert!(echo().contains("waiting behind 1 send still running"), "{:?}", echo());
+        assert!(runs(&mut s).ends_with(" · running, 1 waiting\""), "{}", runs(&mut s));
+
+        // Interrupted, the loop answers (a break), then the one behind it.
+        // (Once the loop runs: an interrupt that comes before SBCL is
+        // evaluating finds nothing to stop.)
+        std::thread::sleep(Duration::from_secs(1));
+        s.call("(%pane-clear 2) (remote-interrupt)");
+        assert!(s.settle(30.0), "both answer");
+        assert!(transcript().iter().any(|l| l.starts_with("=> 3")), "{:?}", transcript());
+        assert!(!runs(&mut s).contains("running\""), "{}", runs(&mut s));
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A send runs on its connection's thread; `with-main-thread` hands a

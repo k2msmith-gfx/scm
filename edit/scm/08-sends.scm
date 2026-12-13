@@ -182,9 +182,23 @@
          (run (if wrap (wrap run label) run)))
     (cond ((backend-op backend :eval-async)
             => (lambda (eval-async)
-                 (echo label ": running in " (%alist-ref backend :name "another process")
-                       " — M-x remote-interrupt stops it")
                  (eval-async run (lambda (r) (send-answer label src r)))
+                 ; Said AFTER the send: a first send starts its program,
+                 ; whose "running at" would otherwise replace this, and the
+                 ; send would look answered with nothing. A send behind one
+                 ; still running waits -- the server does one at a time --
+                 ; and says so, or a runaway hides every send after it.
+                 (let* ((now (backend-of buf))
+                        (conn (%alist-ref now :conn #f))
+                        (ahead (if conn (- (%remote-running conn) 1) 0)))
+                   (if (positive? ahead)
+                     (echo label ": waiting behind " (number->string ahead) " send"
+                           (if (= ahead 1) "" "s") " still running in "
+                           (%alist-ref now :name "another process")
+                           " — M-x remote-interrupt stops the one running")
+                     (echo label ": running in " (%alist-ref now :name "another process")
+                           " — M-x remote-interrupt stops it")))
+                 (status-refresh)
                  #f))
           (else (send-answer label src ((backend-op backend :eval) run))))))
 

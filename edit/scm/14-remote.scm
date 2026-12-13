@@ -228,8 +228,18 @@ itself)."
 ; or connecting to a language ... in the edit status bar"). Refreshed after
 ; every key, click, release and wake, for the buffer on screen.
 (define (buffer-runs-in buf)
+  ; "· running" while a send is out there, "· running, 2 waiting" with
+  ; more behind it: a send that never answers shows, rather than leaving
+  ; the last echo standing as if it were the answer.
   (let ((b (guard (e (#t #f)) (running-image-backend buf))))
-    (if b (%alist-ref b :name "") (or (*buffer-hint* buf) ""))))
+    (if b
+      (let* ((conn (%alist-ref b :conn #f))
+             (n (if conn (guard (e (#t 0)) (%remote-running conn)) 0)))
+        (string-append (%alist-ref b :name "")
+                       (cond ((zero? n) "")
+                             ((= n 1) " · running")
+                             (else (string-append " · running, " (number->string (- n 1)) " waiting")))))
+      (or (*buffer-hint* buf) ""))))
 
 ; What the modeline says of BUF when it runs in this image, as a FORWARD
 ; HOOK: #f for nothing, or a hint -- the standalone's "no backend — a send
@@ -474,8 +484,11 @@ slime — which the REPL and every file in its language send to until M-x
 remote-stop; the one running stops first. Asks WHICH — scm, lux, ray, guile or
 sbcl (*schemes*), those installed, the buffer's own first — and a Scheme buffer on screen
 takes a Scheme's language. It asks the server for its events, as remote-connect does: lux's
-pauses. A loop that never ends is interrupted after *remote-timeout*
-seconds; a crash takes the server, not the editor. (remote-start
+pauses. A send from a buffer or the REPL runs until it answers -- a loop
+that never ends runs on, the modeline says \"running\", and the sends
+after it wait behind it until M-x remote-interrupt; only a question the
+editor waits on (:eval) is interrupted after *remote-timeout* seconds. A
+crash takes the server, not the editor. (remote-start
 \"guile\") asks nothing; scm-start, lux-start, ray-start, guile-start and
 sbcl-start are each one."
   (cond
@@ -508,19 +521,22 @@ remote-stop closes it. (remote-start \"lux\")."
   "Stop the backend — scm, lux, Guile or SBCL, however it was started — or
 drop the one remote-connect attached. The REPL and the Scheme files are
 the editor's image's again."
+  ; #t when one was stopped, #f when none ran.
   (if (not *remote*)
-    (echo "no backend running")
+    (begin (echo "no backend running") #f)
     (begin
       (%remote-close *remote*)
       (set! *remote* #f)
       (status-refresh)
-      (echo *remote-kind* " stopped — the REPL is the editor's image's"))))
+      (echo *remote-kind* " stopped — the REPL is the editor's image's")
+      #t)))
 
 (define (remote-interrupt)
   "Stop what the buffer's other process is evaluating — a send that runs
   away. Its answer comes back marked (stopped); the process lives on."
+  ; #t when an interrupt was sent, #f when there was nothing to send it to.
   (let ((b (backend-of (%editor-active-buffer (editor-pane-id)))))
-    (cond ((and b (%alist-ref b :interrupt #f)) => (lambda (interrupt) (interrupt)))   ; (evcxr's, 26-rust-repl)
-          ((and b (%alist-ref b :conn #f)) => (lambda (conn) (%remote-interrupt conn) (echo "interrupted")))
-          (*remote* (%remote-interrupt *remote*) (echo "interrupted"))
-          (else (echo "nothing running elsewhere to interrupt")))))
+    (cond ((and b (%alist-ref b :interrupt #f)) => (lambda (interrupt) (interrupt) #t))   ; (evcxr's, 26-rust-repl)
+          ((and b (%alist-ref b :conn #f)) => (lambda (conn) (%remote-interrupt conn) (echo "interrupted") #t))
+          (*remote* (%remote-interrupt *remote*) (echo "interrupted") #t)
+          (else (echo "nothing running elsewhere to interrupt") #f))))
