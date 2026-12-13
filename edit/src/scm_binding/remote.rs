@@ -1766,6 +1766,19 @@ mod sbcl_tests {
         std::fs::write(&plain, "(add-ball :at 3)\n").unwrap();
         s.call(&format!("(open-path \"{}\")", path(&plain)));
         assert_eq!(s.eval_to_string("(lisp-buffer-package)").unwrap(), "\"COMMON-LISP-USER\"");
+        // A verb typed where its package is not used -- cl-ray's add-sphere
+        // at a REPL still in CL-USER: the suggester was told nothing, and
+        // guessed ray's keywords (:center, make-point; Kevin, 2026-12-12).
+        // Now the hint and the suggester have its real signature, the name
+        // written with its package, and where it is.
+        let sig = s.eval_to_string("(lisp-ask (sbcl-conn) (lisp-call \"describe-in\" \"COMMON-LISP-USER\" \"add-ball\"))").unwrap();
+        assert!(sig.contains("\"(verbs:add-ball &key (at '(0 0 0)) (radius 1) name)\""), "{sig}");
+        let note = "add-ball is VERBS's and not seen from COMMON-LISP-USER: (in-package :verbs-user) first, or write verbs:add-ball.";
+        assert!(sig.contains(&format!("{note}\\n\\nAdd a ball.")), "{sig}");
+        let hints = s.eval_to_string("(lisp-suggest-hints \"(add-ball\")").unwrap();
+        assert!(hints.contains(&format!("(verbs:add-ball &key (at '(0 0 0)) (radius 1) name)\\n{note}\\nAdd a ball.")), "{hints}");
+        // CL's own, and a name nothing exports, still nothing.
+        assert_eq!(s.eval_to_string("(lisp-suggest-hints \"(no-such-verb\")").unwrap(), "()");
         // The suggester is told the verb, documentation and all, where a
         // scene is typing one; and nothing of CL's own.
         s.call(&format!("(open-path \"{}\")", path(&ruled)));

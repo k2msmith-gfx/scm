@@ -681,9 +681,10 @@ own), and package names themselves as `pkg:`."
                   (string-upcase base))))
     (and pkg (plusp (length key)) (find-symbol key (if (eql colon 0) (find-package :keyword) pkg)))))
 
-(defun describe-parts (s)
+(defun describe-parts (s &optional shown)
   "What describe says of symbol S: (kind value signature doc), the last two
-NIL when there are none."
+NIL when there are none. SHOWN: the name the signature is written with, S's
+own lower-case name when not given."
   (let* ((fn (and (fboundp s) (not (special-operator-p s)) (not (macro-function s)) (fdefinition s)))
          (kind (cond ((special-operator-p s) "special operator")
                      ((macro-function s) "macro")
@@ -694,7 +695,7 @@ NIL when there are none."
          (lambda-list (and (fboundp s)
                            (ignore-errors (sb-introspect:function-lambda-list
                                            (or (macro-function s) (fdefinition s))))))
-         (signature (and (fboundp s) (lambda-list-text (lowercase-name s) lambda-list)))
+         (signature (and (fboundp s) (lambda-list-text (or shown (lowercase-name s)) lambda-list)))
          (doc (or (and (fboundp s) (documentation s 'function))
                   (and (boundp s) (documentation s 'variable))
                   (and (find-class s nil) (documentation s 'type))))
@@ -741,15 +742,60 @@ package would write them."
   (let ((*package* (package-named package)))
     (completions prefix)))
 
+(defun sbcl-package-p (p)
+  (let ((n (package-name p)))
+    (and (> (length n) 3) (string= "SB-" n :end2 3))))
+
+(defun exported-elsewhere (name)
+  "For a NAME without a package that *PACKAGE* does not see as a function:
+the function of that name ONE loaded package exports (not CL's, not
+SBCL's own) -- a library's verb asked for from a package that does not use
+it, as cl-ray's add-sphere at a REPL still in CL-USER. NIL for none, or
+more than one."
+  (and (not (find #\: name))
+       (let ((key (string-upcase name)) (found '()))
+         (dolist (p (list-all-packages))
+           (unless (or (eq p (find-package :common-lisp)) (eq p (find-package :keyword)) (sbcl-package-p p))
+             (multiple-value-bind (s how) (find-symbol key p)
+               (when (and (eq how :external) (eq (symbol-package s) p)
+                          (fboundp s) (not (special-operator-p s)))
+                 (pushnew s found)))))
+         (and found (null (cdr found)) (car found)))))
+
+(defun seen-from-here (name)
+  "The symbol NAME names seen from *PACKAGE*, and the name to write it with:
+its own, or -- a function only another package exports (exported-elsewhere)
+-- `pkg:name`, and a note saying where it is and how to reach it. Values
+symbol, shown name (NIL: its own) and note (NIL: none); NIL when nothing."
+  (let ((s (find-named name)))
+    (if (and s (fboundp s))
+        (values s nil nil)
+        (let ((e (exported-elsewhere name)))
+          (if (null e)
+              (values (and s (meaningful-p s) s) nil nil)
+              (let* ((home (symbol-package e))
+                     (user (find-if (lambda (p) (not (sbcl-package-p p))) (package-used-by-list home)))
+                     (pkg (string-downcase (package-name home)))
+                     (shown (format nil "~a:~a" pkg (lowercase-name e))))
+                (values e shown
+                        (format nil "~a is ~a's and not seen from ~a~@[: (in-package :~(~a~)) first~], or write ~a."
+                                (lowercase-name e) (package-name home) (package-name *package*)
+                                (and user (package-name user)) shown))))))))
+
 (defun describe-in (package name)
   "(kind signature doc) of NAME seen from PACKAGE — \"\" where there is
-none — or NIL when it names nothing."
-  (let* ((*package* (package-named package))
-         (s (find-named name)))
-    (and s (meaningful-p s)
-         (destructuring-bind (kind value signature doc) (describe-parts s)
-           (declare (ignore value))
-           (list kind (or signature "") (or doc ""))))))
+none — or NIL when it names nothing. A function only another package
+exports is described as `pkg:name`, its documentation led by where it is
+(seen-from-here)."
+  (let ((*package* (package-named package)))
+    (multiple-value-bind (s shown note) (seen-from-here name)
+      (and s
+           (destructuring-bind (kind value signature doc) (describe-parts s shown)
+             (declare (ignore value))
+             (list kind (or signature "")
+                   (cond ((and note doc) (format nil "~a~%~%~a" note doc))
+                         (note note)
+                         (t (or doc "")))))))))
 
 ;;; ---- what the suggester is told (G7) -------------------------------------
 
@@ -774,12 +820,12 @@ does not know the verbs of what is loaded, and these are them."
         (n 0)
         (whole (if (stringp whole) (or (parse-integer whole :junk-allowed t) 0) whole)))
     (dolist (name (if (stringp names) (split-names names) names) (nreverse out))
-      (let ((s (ignore-errors (find-named name))))
+      (multiple-value-bind (s shown note) (ignore-errors (seen-from-here name))
         (when (and s (fboundp s) (not (special-operator-p s))
                    (not (eq (symbol-package s) cl)))
-          (destructuring-bind (kind value signature doc) (describe-parts s)
+          (destructuring-bind (kind value signature doc) (describe-parts s shown)
             (declare (ignore kind value))
-            (let* ((doc (or doc ""))
+            (let* ((doc (if note (format nil "~a~@[~%~a~]" note doc) (or doc "")))
                    (line (subseq doc 0 (or (position #\Newline doc) (length doc))))
                    (text (if (< n whole)
                              (subseq doc 0 (min (length doc) 2000))

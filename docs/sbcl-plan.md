@@ -673,3 +673,16 @@ passed after the two faults the drawn runs found:
   back three lines showed the fourth. A cleared line now starts again from
   the last line entered (04-minibuffer, edit-quit), and standalone.rs's REPL
   test pins it.
+
+**A verb asked for where its package is not used** (Kevin, 2026-12-12: "the
+add-sphere syntax came from the suggestor in edit but it doesn't compile").
+At a REPL still in CL-USER, `(add-sphere` names nothing, so SBCL told the
+suggester nothing and the model wrote ray's call,
+`(add-sphere :center (make-point 0 0 0) :radius 1.0)`: there is no
+`make-point` and cl-ray's keyword is `:at`. serve.lisp's `seen-from-here`
+now finds, for a name the package cannot see, the function ONE loaded
+package exports (not CL's, not SBCL's own). The argument hint and the
+suggester are given its real signature, written `cl-ray:add-sphere`, and the
+line "add-sphere is CL-RAY's and not seen from COMMON-LISP-USER:
+(in-package :cl-ray-user) first, or write cl-ray:add-sphere." remote.rs's
+package test covers it.
