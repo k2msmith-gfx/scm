@@ -715,6 +715,20 @@ mod tests {
         s.key("return");
         assert_eq!(ghost(&mut s), "#f");
         assert_eq!(line(&mut s), "");
+        // History: up is the line entered last; walked back and cleared with
+        // C-g, up starts from the last again (it kept its place, and showed
+        // the line before the one walked to).
+        s.call("(suggest-mode #f)");
+        s.call("(set! *repl-history* (list \"(c)\" \"(b)\" \"(a)\"))");
+        s.key("up");
+        assert_eq!(line(&mut s), "(c)");
+        s.key("up");
+        s.key("up");
+        assert_eq!(line(&mut s), "(a)");
+        s.key("C-g");
+        assert_eq!(line(&mut s), "");
+        s.key("up");
+        assert_eq!(line(&mut s), "(c)", "after C-g, up starts from the line entered last");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

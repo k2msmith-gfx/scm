@@ -2,7 +2,8 @@
 //! 2026-12-12: "write a test harness for edit that tests the sbcl
 //! integration the same way a human would; include typing lisp expressions
 //! in a file and sending them. making sure completion and suggestions work.
-//! also a full test of the repl").
+//! also a full test of the repl"; then "modify it to use different
+//! combinations so the test is different each time").
 //!
 //! The REAL `edit` binary runs in film mode (`EDIT_FILM_PORT`, src/film.rs):
 //! its window hidden, its keys injected one at a time through the same code
@@ -11,6 +12,16 @@
 //! REPL's transcript and prompt, the echo line, the completion menu and the
 //! dimmed suggestion. A frame is saved at each step, to
 //! `target/tmp/edit-sbcl-harness/<test>/`, to look at when one fails.
+//!
+//! **Each run is different.** A seed decides how the person works -- vi or
+//! not, how a scene finds its package, how much of a name is typed before
+//! TAB and which key takes the menu's row, the numbers typed, the order of
+//! keyword arguments, whether an answer comes with its blank or over lines,
+//! how far a suggestion is typed through, how a break is left -- and the
+//! ORDER of the REPL's steps. The seed is printed at the start and again
+//! with a failure; `EDIT_HARNESS_SEED=N` runs that one again:
+//!
+//!     EDIT_HARNESS_SEED=1234 cargo test --release -p edit --test sbcl_harness
 //!
 //! The editor runs without the account's own config (`EDIT_INIT`): the
 //! harness writes one, which keeps everything the editor would save inside
@@ -35,6 +46,58 @@ fn sbcl_on_path() -> bool {
     Command::new("sbcl").arg("--version").output().is_ok_and(|o| o.status.success())
 }
 
+// ── The dice ─────────────────────────────────────────────────────────────
+
+/// xorshift64*: no dependency, and the same run from the same seed.
+struct Rng(u64);
+
+impl Rng {
+    /// From `EDIT_HARNESS_SEED`, else the clock; said either way.
+    fn new(test: &str) -> (Rng, u64) {
+        let seed = std::env::var("EDIT_HARNESS_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or_else(|| {
+            let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap();
+            (t.as_nanos() as u64 ^ (std::process::id() as u64) << 32) % 1_000_000
+        });
+        eprintln!("{test}: seed {seed} (EDIT_HARNESS_SEED={seed} runs it again)");
+        (Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1), seed)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    /// lo..=hi.
+    fn int(&mut self, lo: i64, hi: i64) -> i64 {
+        lo + (self.next() % (hi - lo + 1) as u64) as i64
+    }
+    fn coin(&mut self) -> bool {
+        self.next() & 1 == 1
+    }
+    fn pick<'a, T>(&mut self, xs: &'a [T]) -> &'a T {
+        &xs[(self.next() % xs.len() as u64) as usize]
+    }
+    fn shuffle<T>(&mut self, xs: &mut [T]) {
+        for i in (1..xs.len()).rev() {
+            let j = (self.next() % (i as u64 + 1)) as usize;
+            xs.swap(i, j);
+        }
+    }
+}
+
+/// Says the seed again when the test fails, whatever failed.
+struct SeedOnPanic(&'static str, u64);
+
+impl Drop for SeedOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!("\n{} FAILED with seed {}: EDIT_HARNESS_SEED={} cargo test --release -p edit --test sbcl_harness {}\n", self.0, self.1, self.1, self.0);
+        }
+    }
+}
+
+// ── Text ─────────────────────────────────────────────────────────────────
+
 /// A Scheme string literal.
 fn sq(s: &str) -> String {
     format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
@@ -57,9 +120,38 @@ fn js(s: &str) -> String {
     out
 }
 
+fn sh_quote(p: &Path) -> String {
+    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// A written Scheme string's text, or None for anything else (#f).
+fn unquote(v: &str) -> Option<String> {
+    let inner = v.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut cs = inner.chars();
+    while let Some(c) = cs.next() {
+        if c == '\\' {
+            match cs.next() {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some(o) => out.push(o),
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    Some(out)
+}
+
+/// `(x y z)` as Lisp prints a list of integers.
+fn list_text(xs: &[i64]) -> String {
+    format!("({})", xs.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "))
+}
+
 /// A small verb library in the shape of cl-ray's: verbs with keywords and a
 /// parameter block, exported from a package, and a user package that uses
-/// it, which a scene file names in its mode line.
+/// it, which a scene file names in its mode line or its directory's rule.
 const VERBS: &str = r#"(defpackage :shapes (:use :cl) (:export #:add-ball #:add-box))
 (in-package :shapes)
 
@@ -78,7 +170,16 @@ const VERBS: &str = r#"(defpackage :shapes (:use :cl) (:export #:add-ball #:add-
 (defpackage :shapes-user (:use :cl :shapes))
 "#;
 
-const SCENE: &str = ";;;; -*- Mode: Lisp; Package: SHAPES-USER -*-\n;;;; a scene\n\n(add-box :size 1)\n";
+const ADD_BALL_HINT: &str = "(add-ball &key (at '(0 0 0)) (radius 1) name)";
+
+// ── The editor ───────────────────────────────────────────────────────────
+
+/// How a scene says it is in SHAPES-USER.
+#[derive(Clone, Copy, Debug)]
+enum PackageBy {
+    ModeLine,
+    DirectoryRule,
+}
 
 /// The `edit` under test, and the stand-in `claude` it asks.
 struct Edit {
@@ -87,18 +188,24 @@ struct Edit {
     dir: PathBuf,
     shots: PathBuf,
     shot: usize,
+    seed: u64,
+    vi: bool,
 }
 
 impl Edit {
-    /// Start `edit FILE` in DIR (the project, written first), its config the
-    /// harness's own. REAL_CLAUDE: suggestions from the account's `claude`
-    /// rather than the stand-in.
-    fn start(name: &str, file: &str, real_claude: bool) -> Edit {
+    /// Start `edit FILE` in a fresh project, its config the harness's own:
+    /// vi on or off, the scene's package by its mode line or a rule.
+    /// REAL_CLAUDE: suggestions from the account's `claude`.
+    fn start(name: &str, file: &str, seed: u64, vi: bool, package_by: PackageBy, real_claude: bool) -> Edit {
         let dir = std::env::temp_dir().join(format!("edit-sbcl-harness-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("scenes")).unwrap();
         std::fs::write(dir.join("verbs.lisp"), VERBS).unwrap();
-        std::fs::write(dir.join("scene.lisp"), SCENE).unwrap();
+        let scene = match package_by {
+            PackageBy::ModeLine => ";;;; -*- Mode: Lisp; Package: SHAPES-USER -*-\n;;;; a scene\n\n(add-box :size 1)\n",
+            PackageBy::DirectoryRule => ";;;; a scene, in SHAPES-USER by its directory's rule\n\n(add-box :size 1)\n",
+        };
+        std::fs::write(dir.join("scenes").join("scene.lisp"), scene).unwrap();
         let shots = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("edit-sbcl-harness").join(name);
         let _ = std::fs::remove_dir_all(&shots);
         std::fs::create_dir_all(&shots).unwrap();
@@ -129,16 +236,29 @@ impl Edit {
 (set! *theme-file* {theme})
 (set! *sbcl-init* #f)
 (set! *suggest-delay* 50)
+(%editor-set-vi {vi})
+{rule}
 {bin}
 ;; What a person would look at, for the harness to read.
 (define (harness-rows id)
   (let loop ((i (- (%pane-row-count id) 1)) (out '()))
     (if (< i 0) out (loop (- i 1) (cons (%pane-row-text id i) out)))))
 (define (harness-transcript) (harness-rows 2))
-(define (harness-saw? s) (and (member s (harness-transcript)) #t))
-(define (harness-saw-prefix? s)
-  (let loop ((rows (harness-transcript)))
-    (cond ((null? rows) #f) ((string-prefix? s (car rows)) #t) (else (loop (cdr rows))))))
+(define (harness-count s)
+  (let loop ((rows (harness-transcript)) (n 0))
+    (cond ((null? rows) n) ((equal? s (car rows)) (loop (cdr rows) (+ n 1))) (else (loop (cdr rows) n)))))
+(define (harness-saw? s) (positive? (harness-count s)))
+(define (harness-count-prefix s)
+  (let loop ((rows (harness-transcript)) (n 0))
+    (cond ((null? rows) n) ((string-prefix? s (car rows)) (loop (cdr rows) (+ n 1))) (else (loop (cdr rows) n)))))
+(define (harness-saw-prefix? s) (positive? (harness-count-prefix s)))
+(define (harness-last-restart name)
+  ;; The number of the newest break's NAME restart, as listed: "  N: [NAME] …".
+  (let loop ((rows (reverse (harness-transcript))))
+    (cond ((null? rows) #f)
+          ((string-contains (car rows) (string-append ": [" name "]"))
+           (string-trim-both (substring (car rows) 0 (string-contains (car rows) ":"))))
+          (else (loop (cdr rows))))))
 (define (harness-echo)
   (let ((n (%pane-row-count (mini-id)))) (if (zero? n) "" (%pane-row-text (mini-id) (- n 1)))))
 (define (harness-buffer) (%text (%editor-text (editor-pane-id))))
@@ -153,11 +273,17 @@ impl Edit {
         (else #f)))
 (define (harness-ghost) (or (%editor-ghost (editor-pane-id)) (%pane-ghost 2)))
 (define (harness-vi) (%text (%editor-vi-mode (editor-pane-id))))
+(define (harness-idle?) (and (sbcl-running?) (zero? (%remote-running (sbcl-conn)))))
 "#,
             suggest = d("suggest.scm"),
             grants = d("agent-grants.scm"),
             sessions = d("agent-sessions.scm"),
             theme = d("theme.scm"),
+            vi = if vi { 1 } else { 0 },
+            rule = match package_by {
+                PackageBy::DirectoryRule => format!("(set! *lisp-file-packages* (list (cons {} \"SHAPES-USER\")))", d("scenes")),
+                PackageBy::ModeLine => String::new(),
+            },
             bin = if real_claude { String::new() } else { format!("(set! *suggest-bin* {})", d("claude-stub")) },
         );
         std::fs::write(dir.join("init.scm"), init).unwrap();
@@ -183,7 +309,7 @@ impl Edit {
             }
         };
         sock.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        let mut ed = Edit { child, sock, dir, shots, shot: 0 };
+        let mut ed = Edit { child, sock, dir, shots, shot: 0, seed, vi };
         ed.read_reply();
         ed
     }
@@ -220,6 +346,10 @@ impl Edit {
         unquote(&v).unwrap_or_else(|| panic!("{form}: not a string: {v}"))
     }
 
+    fn count(&mut self, row: &str) -> usize {
+        self.value(&format!("(harness-count {})", sq(row))).parse().unwrap()
+    }
+
     /// One key, as the window would deliver it: "a", "(", "return", "C-x".
     fn key(&mut self, k: &str) {
         let r = self.eval(&format!("(%inject-key {})", sq(k)));
@@ -253,10 +383,19 @@ impl Edit {
                 self.snap("timed-out");
                 let t = self.value("(harness-transcript)");
                 let e = self.value("(harness-echo)");
-                panic!("waited {secs}s for {what} ({form})\n  transcript: {t}\n  echo: {e}\n  frames: {}", self.shots.display());
+                panic!(
+                    "seed {}: waited {secs}s for {what} ({form})\n  transcript: {t}\n  echo: {e}\n  frames: {}",
+                    self.seed,
+                    self.shots.display()
+                );
             }
             std::thread::sleep(Duration::from_millis(40));
         }
+    }
+
+    /// Wait for one more transcript row reading ROW than BEFORE.
+    fn wait_row(&mut self, row: &str, before: usize, what: &str) {
+        self.wait(&format!("(> (harness-count {}) {before})", sq(row)), &format!("{what}: {row}"), 20);
     }
 
     /// Save the frame as it is now, numbered in order.
@@ -266,28 +405,21 @@ impl Edit {
         self.eval(&format!("(%screenshot-raw {})", sq(&path.to_string_lossy())));
     }
 
-    fn echo(&mut self) -> String {
-        self.string("(harness-echo)")
-    }
-
     fn line(&mut self) -> String {
         self.string("(harness-line)")
     }
-
     fn repl_line(&mut self) -> String {
         self.string("(harness-repl-line)")
     }
-
     fn prompt(&mut self) -> String {
         self.string("(repl-prompt)")
     }
-
     fn ghost(&mut self) -> Option<String> {
         unquote(&self.value("(harness-ghost)"))
     }
-
-    fn menu(&mut self) -> String {
-        self.value("(harness-menu)")
+    fn menu(&mut self) -> Vec<String> {
+        let v = self.value("(harness-menu)");
+        v.trim_matches(|c| c == '(' || c == ')').split('"').filter(|s| !s.trim().is_empty()).map(String::from).collect()
     }
 
     /// What the stand-in `claude` answers next.
@@ -313,17 +445,63 @@ impl Edit {
         self.wait("(sbcl-running?)", "SBCL to start", 30);
     }
 
-    /// Open FILE as a person does: C-x C-f, its name, return.
+    /// Open FILE (relative to the project) as a person does: C-x C-f, its
+    /// path, return.
     fn find_file(&mut self, file: &str) {
         self.keys(&["C-x", "C-f"]);
         self.wait("(and *edit* (equal? (%edit :pane) (mini-id)))", "the find-file prompt", 10);
-        // The prompt is filled with the project's directory: clear it and
-        // type the whole path, as one would after C-a C-k.
+        // The prompt is filled with a directory: clear it, type the path.
         self.keys(&["C-a", "C-k"]);
         let path = self.dir.join(file).to_string_lossy().into_owned();
         self.type_text(&path);
         self.key("return");
-        self.wait(&format!("(equal? (harness-buffer-name) {})", sq(file)), file, 10);
+        let base = Path::new(file).file_name().unwrap().to_string_lossy().into_owned();
+        self.wait(&format!("(equal? (harness-buffer-name) {})", sq(&base)), file, 10);
+    }
+
+    /// The menu up: walk to WANT with down, take it with KEY (return or tab).
+    fn take_from_menu(&mut self, want: &str, key: &str) {
+        let menu = self.menu();
+        let at = menu.iter().position(|m| m == want).unwrap_or_else(|| panic!("seed {}: {want} not in the menu {menu:?}", self.seed));
+        for _ in 0..at {
+            self.key("down");
+        }
+        self.key(key);
+    }
+
+    // The editor's own keys, with vi or without.
+
+    /// A new line at the end of the buffer, typing into it.
+    fn new_line_at_end(&mut self) {
+        if self.vi {
+            self.keys(&["G", "o"]);
+        } else {
+            self.keys(&["M-S-.", "return"]);
+        }
+    }
+    /// Done typing, before a send: vi's Escape; nothing without vi.
+    fn done_typing(&mut self) {
+        if self.vi {
+            self.key("escape");
+        }
+    }
+    /// Back to typing at the end of the line (before its closing bracket):
+    /// vi's A, or C-e.
+    fn before_line_end(&mut self) {
+        if self.vi {
+            self.key("A");
+        } else {
+            self.key("C-e");
+        }
+        self.key("left");
+    }
+    /// Onto the line's first name: vi's 0 l, or C-a right.
+    fn onto_first_name(&mut self) {
+        if self.vi {
+            self.keys(&["escape", "0", "l"]);
+        } else {
+            self.keys(&["C-a", "right"]);
+        }
     }
 }
 
@@ -338,30 +516,6 @@ impl Drop for Edit {
     }
 }
 
-fn sh_quote(p: &Path) -> String {
-    format!("'{}'", p.to_string_lossy().replace('\'', "'\\''"))
-}
-
-/// A written Scheme string's text, or None for anything else (#f).
-fn unquote(v: &str) -> Option<String> {
-    let inner = v.strip_prefix('"')?.strip_suffix('"')?;
-    let mut out = String::new();
-    let mut cs = inner.chars();
-    while let Some(c) = cs.next() {
-        if c == '\\' {
-            match cs.next() {
-                Some('n') => out.push('\n'),
-                Some('t') => out.push('\t'),
-                Some(o) => out.push(o),
-                None => {}
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    Some(out)
-}
-
 macro_rules! need_sbcl {
     () => {
         if !sbcl_on_path() {
@@ -371,17 +525,63 @@ macro_rules! need_sbcl {
     };
 }
 
-/// A Lisp file, as one is worked in: the verbs loaded with C-c C-b (and the
-/// question whether to start SBCL answered), a scene opened with C-x C-f,
-/// and in it, typed with vi's keys: TAB's menu of the package's names, the
-/// argument hint in the echo line, C-M-x and C-x C-e, a suggestion taken
-/// with TAB and one dropped with C-g, M-. to a verb's definition, and an
-/// error sent from the file, which is a break the REPL serves.
+/// add-ball's arguments, drawn: where, and maybe how big, in either order.
+struct Ball {
+    at: [i64; 3],
+    radius: Option<i64>,
+    radius_first: bool,
+}
+
+impl Ball {
+    fn draw(rng: &mut Rng) -> Ball {
+        Ball {
+            at: [rng.int(-9, 9), rng.int(-9, 9), rng.int(-9, 9)],
+            radius: rng.coin().then(|| rng.int(2, 9)),
+            radius_first: rng.coin(),
+        }
+    }
+    /// As typed after `(add-ball `.
+    fn args(&self) -> String {
+        let at = format!(":at '{}", list_text(&self.at));
+        match self.radius {
+            None => at,
+            Some(r) if self.radius_first => format!(":radius {r} {at}"),
+            Some(r) => format!("{at} :radius {r}"),
+        }
+    }
+    /// What SBCL answers the call with.
+    fn value(&self) -> String {
+        format!("=> (:BALL {} {})", list_text(&self.at), self.radius.unwrap_or(1))
+    }
+    /// What C-x C-e answers just before the closing bracket: the last
+    /// argument.
+    fn last_value(&self) -> String {
+        match self.radius {
+            Some(r) if !self.radius_first => format!("=> {r}"),
+            _ => format!("=> {}", list_text(&self.at)),
+        }
+    }
+}
+
+/// A Lisp file, as one is worked in -- every choice drawn from the seed:
+/// the verbs loaded with C-c C-b, a scene opened with C-x C-f (in
+/// SHAPES-USER by its mode line or its directory's rule), and in it, with
+/// vi's keys or without: a verb by TAB (a drawn part of its name typed, the
+/// row walked to and taken by return or tab), the argument hint, drawn
+/// arguments sent with C-M-x and the last of them with C-x C-e, a
+/// suggestion (answered with or without its blank, typed through or not)
+/// taken with TAB and one dropped with C-g, M-. to a definition, and a drawn
+/// error sent from the file, a break the REPL serves and left a drawn way.
 #[test]
 fn a_lisp_file_typed_and_sent_with_completion_and_suggestions() {
     need_sbcl!();
-    let mut ed = Edit::start("file", "verbs.lisp", false);
-    assert_eq!(ed.string("(harness-vi)"), "NORMAL", "vi is on, as it starts");
+    let (mut rng, seed) = Rng::new("a_lisp_file_typed_and_sent_with_completion_and_suggestions");
+    let _said = SeedOnPanic("a_lisp_file_typed_and_sent_with_completion_and_suggestions", seed);
+    let vi = rng.coin();
+    let package_by = if rng.coin() { PackageBy::ModeLine } else { PackageBy::DirectoryRule };
+    eprintln!("  vi {vi}, the scene's package by {package_by:?}");
+    let mut ed = Edit::start("file", "verbs.lisp", seed, vi, package_by, false);
+    assert_eq!(ed.string("(harness-vi)"), if vi { "NORMAL" } else { "" });
     ed.snap("verbs-open");
 
     // C-c C-b: the whole file. The first send starts SBCL, unasked (the
@@ -389,77 +589,83 @@ fn a_lisp_file_typed_and_sent_with_completion_and_suggestions() {
     ed.keys(&["C-c", "C-b"]);
     ed.wait("(sbcl-running?)", "SBCL to start", 30);
     ed.wait("(harness-saw-prefix? \"=> #<PACKAGE \\\"SHAPES-USER\\\">\")", "the file's last value", 30);
-    ed.snap("verbs-loaded");
 
-    // The scene: its mode line puts it in SHAPES-USER.
-    ed.find_file("scene.lisp");
+    ed.find_file("scenes/scene.lisp");
     assert_eq!(ed.string("(lisp-buffer-package)"), "SHAPES-USER");
 
-    // A new line at the end, and a verb by TAB.
-    ed.keys(&["G", "o"]);
-    assert_eq!(ed.string("(harness-vi)"), "INSERT");
-    ed.type_text("(add-ba");
+    // A verb by TAB: some of its name, then the menu.
+    let ball = Ball::draw(&mut rng);
+    let typed = *rng.pick(&["add-b", "add-ba", "add-bal", "ad"]);
+    let accept = *rng.pick(&["return", "tab"]);
+    eprintln!("  typed {typed:?} then TAB, took the row with {accept}; arguments {}", ball.args());
+    ed.new_line_at_end();
+    ed.type_text(&format!("({typed}"));
     ed.key("tab");
-    let menu = ed.menu();
-    assert!(menu.contains("\"add-ball\""), "TAB's menu is the package's names: {menu}");
     ed.snap("completion-menu");
-    ed.key("return");
+    ed.take_from_menu("add-ball", accept);
     assert_eq!(ed.line(), "(add-ball)", "the name taken, the bracket typed paired");
-    // The argument hint, as the form's arguments begin.
     ed.type_text(" ");
-    ed.wait("(string-prefix? \"(add-ball &key\" (harness-echo))", "the argument hint", 5);
-    assert_eq!(ed.echo(), "(add-ball &key (at '(0 0 0)) (radius 1) name)");
+    ed.wait(&format!("(equal? {} (harness-echo))", sq(ADD_BALL_HINT)), "the argument hint", 5);
     ed.snap("argument-hint");
-    ed.type_text(":at '(1 2 3) :radius 2");
-    assert_eq!(ed.line(), "(add-ball :at '(1 2 3) :radius 2)");
-    ed.key("escape");
-
-    // C-M-x sends the form, in the scene's package.
+    ed.type_text(&ball.args());
+    assert_eq!(ed.line(), format!("(add-ball {})", ball.args()));
+    ed.done_typing();
+    let n = ed.count(&ball.value());
     ed.key("C-M-x");
-    ed.wait("(harness-saw? \"=> (:BALL (1 2 3) 2)\")", "the form's value", 20);
-    ed.snap("sent-c-m-x");
-    // C-x C-e, the expression before the point: (1 2 3) is quoted, so the
-    // one before the closing bracket is the number 2.
-    ed.keys(&["A"]);
-    ed.key("left");
+    ed.wait_row(&ball.value(), n, "C-M-x");
+    // C-x C-e before the closing bracket: the last argument.
+    ed.before_line_end();
+    let n = ed.count(&ball.last_value());
     ed.keys(&["C-x", "C-e"]);
-    ed.wait("(harness-saw? \"=> 2\")", "C-x C-e's value", 20);
-    ed.key("escape");
+    ed.wait_row(&ball.last_value(), n, "C-x C-e");
+    ed.done_typing();
 
-    // A suggestion: on with M-i, asked as the next form is typed, told the
-    // verb's signature and its documentation, and taken with TAB.
+    // A suggestion, drawn: its arguments, its blank or none, over lines or
+    // not, typed through or not; told the verb's signature and documentation;
+    // taken with TAB.
     ed.key("M-i");
     assert_eq!(ed.value("(suggest-on?)"), "#t");
-    // Answered as the real model once did, with no blank before the
-    // keyword: shown with one, or `(add-ball:at` would read as a symbol
-    // of a package ADD-BALL.
-    ed.answer_next(":at '(0 1 0) :radius 3)");
-    ed.keys(&["o"]);
+    let sball = Ball::draw(&mut rng);
+    let blank = rng.coin();
+    let answer = format!("{}{})", if blank { " " } else { "" }, sball.args());
+    let shown = format!(" {}", sball.args());
+    let through = if rng.coin() { rng.int(1, 4) as usize } else { 0 };
+    eprintln!("  suggestion {answer:?} (blank {blank}), typed through {through}");
+    ed.answer_next(&answer);
+    ed.new_line_at_end();
     ed.type_text("(add-ball");
     ed.wait("(and (harness-ghost) #t)", "a suggestion to show", 20);
-    assert_eq!(ed.ghost().as_deref(), Some(" :at '(0 1 0) :radius 3"), "shown without the bracket the line has");
+    assert_eq!(ed.ghost().as_deref(), Some(shown.as_str()), "shown with its blank, without the bracket the line has");
     let asked = ed.last_prompt();
     assert!(asked.contains("Defined in the running Lisp:"), "{asked}");
-    assert!(asked.contains("(add-ball &key (at '(0 0 0)) (radius 1) name)\\nAdd a ball."), "{asked}");
+    assert!(asked.contains(&format!("{ADD_BALL_HINT}\\nAdd a ball.")), "{asked}");
     assert!(asked.contains("scene.lisp (lisp)"), "{asked}");
     ed.snap("suggestion-shown");
-    // After a package's name, glued is meant: `shapes:add-box` -- when SBCL
-    // is free to say SHAPES is one (busy, reading the buffer, it is not
-    // asked, and the blank goes in).
-    ed.wait("(zero? (%remote-running (sbcl-conn)))", "SBCL to be idle", 10);
+    if through > 0 {
+        let part: String = shown.chars().take(through).collect();
+        ed.type_text(&part);
+        assert_eq!(ed.ghost().as_deref(), Some(&shown[part.len()..]), "typed through");
+    }
+    ed.key("tab");
+    assert_eq!(ed.line(), format!("(add-ball {})", sball.args()));
+    assert_eq!(ed.ghost(), None);
+    ed.done_typing();
+    if !vi {
+        ed.key("left"); // TAB left the cursor past the bracket
+    }
+    let n = ed.count(&sball.value());
+    ed.key("C-M-x");
+    ed.wait_row(&sball.value(), n, "the suggested form");
+    // The blank's rule, as the running SBCL says: after a package's name,
+    // glued; after a verb, a blank. Asked with SBCL free.
+    ed.wait("(harness-idle?)", "SBCL to be idle", 10);
     assert_eq!(ed.string("(lisp-keyword-spacing \"(shapes\" \":add-box\")"), ":add-box");
     assert_eq!(ed.string("(lisp-keyword-spacing \"(add-ball\" \":at 1\")"), " :at 1");
-    ed.key("tab");
-    assert_eq!(ed.line(), "(add-ball :at '(0 1 0) :radius 3)");
-    assert_eq!(ed.ghost(), None);
-    ed.key("escape");
-    ed.key("C-M-x");
-    ed.wait("(harness-saw? \"=> (:BALL (0 1 0) 3)\")", "the suggested form's value", 20);
-    ed.snap("suggestion-taken-and-sent");
 
     // One dropped: C-g takes it away and keeps what was typed.
-    ed.answer_next(" :size 5)");
-    ed.keys(&["o"]);
+    let size = rng.int(2, 99);
+    ed.answer_next(&format!(" :size {size})"));
+    ed.new_line_at_end();
     ed.type_text("(add-box");
     ed.wait("(and (harness-ghost) #t)", "a second suggestion", 20);
     ed.key("C-g");
@@ -468,44 +674,294 @@ fn a_lisp_file_typed_and_sent_with_completion_and_suggestions() {
     ed.key("M-i");
     assert_eq!(ed.value("(suggest-on?)"), "#f");
 
-    // M-. on a verb: its definition, in verbs.lisp.
-    ed.key("escape");
-    ed.keys(&["0", "l"]);
+    // M-. on the verb: its definition, in verbs.lisp.
+    ed.onto_first_name();
     ed.key("M-.");
     ed.wait("(equal? (harness-buffer-name) \"verbs.lisp\")", "M-. to the definition", 10);
     assert!(ed.line().starts_with("(defun add-box"), "{}", ed.line());
     ed.snap("m-dot");
 
-    // An error sent from the file is a break: its message and restarts in
-    // the transcript, the REPL's prompt a level down, and `a` at the
-    // REPL's empty prompt leaves it.
-    ed.find_file("scene.lisp");
-    ed.keys(&["G", "o"]);
-    ed.type_text("(add-ball :radius");
-    ed.key("escape");
+    // A drawn error sent from the file is a break: its message and restarts
+    // in the transcript, the REPL's prompt a level down in the scene's
+    // package, and left a drawn way at the REPL.
+    ed.find_file("scenes/scene.lisp");
+    let (form, said) = *rng.pick(&[
+        ("(add-ball :radius", "error: odd number of &KEY arguments"),
+        ("(add-box :size (car 5", "error: The value 5 is not of type LIST"),
+        ("(add-ball :at (/ 1 0", "error: arithmetic error DIVISION-BY-ZERO signalled"),
+    ]);
+    let leave = *rng.pick(&["a", ":abort", ":top"]);
+    eprintln!("  error {form:?}, left with {leave:?}");
+    ed.new_line_at_end();
+    ed.type_text(form);
+    ed.done_typing();
+    let n: usize = ed.value(&format!("(harness-count-prefix {})", sq(said))).parse().unwrap();
     ed.key("C-M-x");
-    ed.wait("(harness-saw-prefix? \"error: odd number of &KEY arguments\")", "the error", 20);
-    ed.wait("(harness-saw-prefix? \"  0: [ABORT]\")", "the restarts", 5);
+    ed.wait(&format!("(> (harness-count-prefix {}) {n})", sq(said)), "the error", 20);
     ed.snap("error-from-file");
     ed.keys(&["C-c", "C-z"]);
     assert_eq!(ed.prompt(), "SHAPES-USER[1]> ", "the break is in the package the form was sent in");
-    ed.type_text("a");
+    ed.type_text(leave);
+    if leave != "a" {
+        ed.key("return");
+    }
     ed.wait("(not (string-contains (repl-prompt) \"[\"))", "the break to be left", 10);
     ed.snap("break-left");
 }
 
-/// The REPL, typed at: values and output, a form over two lines, the
-/// history, C-g, in-package moving the prompt, TAB and the argument hint in
-/// the REPL's own package, a suggestion shown, taken and run, one dropped,
-/// an error's break (an expression inside it, `a` to leave), USE-VALUE's
-/// value typed at its own prompt, and a runaway stopped by
-/// M-x remote-interrupt, with SBCL still there after.
+/// What the REPL test keeps of where it is: the package, the lines entered
+/// (the history), and a form still open.
+struct Repl {
+    package: &'static str,
+    history: Vec<String>,
+    pending: String,
+}
+
+impl Repl {
+    fn prompt(&self) -> String {
+        format!("{}> ", self.package)
+    }
+    fn break_prompt(&self) -> String {
+        format!("{}[1]> ", self.package)
+    }
+}
+
+/// A line typed at the REPL and entered, kept as its history keeps it.
+fn enter(ed: &mut Edit, repl: &mut Repl, line: &str) {
+    ed.type_text(line);
+    ed.key("return");
+    let src = format!("{}{line}", repl.pending);
+    let open = src.matches('(').count() > src.matches(')').count();
+    if open {
+        repl.pending = format!("{src}\n");
+    } else {
+        repl.pending.clear();
+        repl.history.push(src);
+    }
+}
+
+/// The steps the REPL test is made of. Each leaves the REPL at its top
+/// level, so any order is one a person could have worked in.
+#[derive(Clone, Copy, Debug)]
+enum Step {
+    Arithmetic,
+    Output,
+    TwoLines,
+    History,
+    Break,
+    UseValue,
+    Interrupt,
+    Complete,
+    Suggest,
+    SuggestDropped,
+}
+
+fn repl_step(step: Step, ed: &mut Edit, repl: &mut Repl, rng: &mut Rng) {
+    match step {
+        Step::Arithmetic => {
+            let (a, b) = (rng.int(-500, 500), rng.int(-500, 500));
+            let (op, v) = *rng.pick(&[("+", a + b), ("-", a - b), ("*", a * b)]);
+            let line = format!("({op} {a} {b})");
+            let want = format!("=> {v}");
+            let n = ed.count(&want);
+            enter(ed, repl, &line);
+            ed.wait_row(&want, n, "arithmetic");
+            assert!(ed.value(&format!("(harness-saw? {})", sq(&format!("{}{line}", repl.prompt())))) == "#t", "the line, under its prompt");
+        }
+        Step::Output => {
+            let word = rng.pick(&["hello", "fallingwater", "lisp", "ray"]).to_string();
+            let tag = format!(":said-{}", rng.int(0, 999));
+            let n = ed.count(&word);
+            let want = format!("=> {}", tag.to_uppercase());
+            enter(ed, repl, &format!("(progn (format t \"{word}~%\") {tag})"));
+            ed.wait_row(&want, 0, "the value after output");
+            assert!(ed.count(&word) > n, "what it printed");
+        }
+        Step::TwoLines => {
+            let xs: Vec<i64> = (0..rng.int(2, 6)).map(|_| rng.int(0, 99)).collect();
+            let split = rng.int(1, xs.len() as i64 - 1) as usize;
+            let first = format!("(list {}", xs[..split].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "));
+            let second = format!("{})", xs[split..].iter().map(|x| x.to_string()).collect::<Vec<_>>().join(" "));
+            let want = format!("=> {}", list_text(&xs));
+            let n = ed.count(&want);
+            let width = repl.prompt().len();
+            enter(ed, repl, &first);
+            assert_eq!(ed.prompt(), " ".repeat(width), "an open form continues under the prompt");
+            enter(ed, repl, &second);
+            ed.wait_row(&want, n, "the form over two lines");
+        }
+        Step::History => {
+            if repl.history.is_empty() {
+                enter(ed, repl, "(+ 40 2)");
+                ed.wait("(harness-saw? \"=> 42\")", "a line for the history", 20);
+            }
+            let ups = rng.int(1, repl.history.len().min(4) as i64) as usize;
+            for _ in 0..ups {
+                ed.key("up");
+            }
+            let want = repl.history[repl.history.len() - ups].clone();
+            let got = ed.repl_line();
+            if got != want {
+                let kept = ed.value("*repl-history*");
+                panic!("seed {}: up {ups} times: {got:?}, not {want:?}\n  the editor's history: {kept}\n  the test's: {:?}", ed.seed, repl.history);
+            }
+            if ups > 1 && rng.coin() {
+                ed.key("down");
+                assert_eq!(ed.repl_line(), repl.history[repl.history.len() - ups + 1], "and down once");
+            }
+            ed.key("C-g");
+            assert_eq!(ed.repl_line(), "", "C-g clears the line");
+        }
+        Step::Break => {
+            let v = rng.int(2, 99);
+            let (a, b) = (rng.int(0, 50), rng.int(0, 50));
+            let leave = *rng.pick(&["a", ":abort", ":top"]);
+            enter(ed, repl, &format!("(car {v})"));
+            ed.wait(
+                &format!("(harness-saw? {})", sq(&format!("error: The value {v} is not of type LIST when binding LIST"))),
+                "the error",
+                20,
+            );
+            assert_eq!(ed.prompt(), repl.break_prompt());
+            ed.snap("repl-break");
+            let want = format!("=> {}", a + b);
+            let n = ed.count(&want);
+            enter(ed, repl, &format!("(+ {a} {b})"));
+            ed.wait_row(&want, n, "a value inside the break");
+            if leave == "a" {
+                ed.type_text("a");
+                repl.history.push(":abort".into());
+            } else {
+                enter(ed, repl, leave);
+            }
+            ed.wait(&format!("(equal? (repl-prompt) {})", sq(&repl.prompt())), "the break to be left", 10);
+        }
+        Step::UseValue => {
+            // USE-VALUE's value is typed at its own prompt -- the hint and
+            // the suggester ask nothing of SBCL meanwhile, or what they asked
+            // would be taken for the value.
+            let k = rng.int(0, 100);
+            let (a, b) = (rng.int(1, 12), rng.int(1, 12));
+            enter(ed, repl, &format!("(+ {k} nope)"));
+            ed.wait("(harness-saw-prefix? \"error: The variable NOPE is unbound.\")", "the unbound variable", 20);
+            ed.wait("(and (harness-last-restart \"USE-VALUE\") #t)", "the USE-VALUE restart", 5);
+            let num = ed.string("(harness-last-restart \"USE-VALUE\")");
+            ed.type_text(&num);
+            repl.history.push(num.clone());
+            ed.wait("(equal? (repl-prompt) \"USE-VALUE value> \")", "USE-VALUE's prompt", 10);
+            ed.snap("use-value-asked");
+            let want = format!("=> {}", k + a * b);
+            let n = ed.count(&want);
+            enter(ed, repl, &format!("(* {a} {b})"));
+            ed.wait_row(&want, n, "the original form's value");
+            assert_eq!(ed.prompt(), repl.prompt());
+        }
+        Step::Interrupt => {
+            let runaway = *rng.pick(&["(loop)", "(loop for i from 0 do (sqrt i))", "(do () (nil))"]);
+            enter(ed, repl, runaway);
+            ed.wait("(positive? (%remote-running (sbcl-conn)))", "the runaway to be running", 5);
+            std::thread::sleep(Duration::from_millis(rng.int(50, 400) as u64));
+            ed.key("M-x");
+            ed.type_text("remote-interrupt");
+            ed.key("return");
+            ed.wait(&format!("(equal? (repl-prompt) {})", sq(&repl.break_prompt())), "the interrupt's break", 20);
+            ed.snap("interrupted");
+            ed.keys(&["C-c", "C-z"]);
+            ed.type_text("a");
+            repl.history.push(":abort".into());
+            ed.wait(&format!("(equal? (repl-prompt) {})", sq(&repl.prompt())), "the interrupt's break to be left", 10);
+            let size = rng.int(1, 9);
+            let want = format!("=> (:BOX {size})");
+            let n = ed.count(&want);
+            enter(ed, repl, &format!("(shapes:add-box :size {size})"));
+            ed.wait_row(&want, n, "SBCL still there");
+        }
+        Step::Complete => {
+            let ball = Ball::draw(rng);
+            let typed = *rng.pick(&["add-b", "add-ba", "add-bal", "ad"]);
+            let accept = *rng.pick(&["return", "tab"]);
+            ed.type_text(&format!("({typed}"));
+            ed.key("tab");
+            ed.snap("repl-completion-menu");
+            ed.take_from_menu("add-ball", accept);
+            assert_eq!(ed.repl_line(), "(add-ball");
+            ed.type_text(" ");
+            ed.wait(&format!("(equal? {} (harness-echo))", sq(ADD_BALL_HINT)), "the argument hint at the REPL", 5);
+            let line = format!("{})", ball.args());
+            let want = ball.value();
+            let n = ed.count(&want);
+            ed.type_text(&line);
+            let whole = ed.repl_line();
+            ed.key("return");
+            repl.history.push(whole);
+            ed.wait_row(&want, n, "the verb's value");
+        }
+        Step::Suggest => {
+            // Asked at the line's end, told the REPL's earlier lines and the
+            // verb's signature; an answer over lines shows on one; typed
+            // through or not; TAB takes it, return runs it.
+            let size = rng.int(2, 99);
+            let blank = rng.coin();
+            let lines = rng.coin();
+            let answer = format!("{}:size{}{size})", if blank { " " } else { "" }, if lines { "\n   " } else { " " });
+            let shown = format!(" :size {size})");
+            eprintln!("    suggestion {answer:?}");
+            ed.key("M-i");
+            ed.answer_next(&answer);
+            ed.type_text("(add-box");
+            ed.wait("(and (harness-ghost) #t)", "a suggestion at the REPL", 20);
+            assert_eq!(ed.ghost().as_deref(), Some(shown.as_str()));
+            let asked = ed.last_prompt();
+            assert!(asked.contains("file: the REPL (lisp)"), "{asked}");
+            assert!(asked.contains("(add-box &key (size 1))\\nAdd a box of SIZE."), "{asked}");
+            if let Some(last) = repl.history.last() {
+                let last = js(last);
+                assert!(asked.contains(&format!("{}\\n", &last[1..last.len() - 1])), "the REPL's last line: {asked}");
+            }
+            ed.snap("repl-suggestion-shown");
+            let through = rng.int(0, 4) as usize;
+            if through > 0 {
+                let part: String = shown.chars().take(through).collect();
+                ed.type_text(&part);
+                assert_eq!(ed.ghost().as_deref(), Some(&shown[part.len()..]), "typed through");
+            }
+            ed.key("tab");
+            assert_eq!(ed.repl_line(), format!("(add-box :size {size})"));
+            ed.key("M-i");
+            let want = format!("=> (:BOX {size})");
+            let n = ed.count(&want);
+            ed.key("return");
+            repl.history.push(format!("(add-box :size {size})"));
+            ed.wait_row(&want, n, "the suggested line's value");
+        }
+        Step::SuggestDropped => {
+            ed.key("M-i");
+            ed.answer_next(&format!(" :radius {})", rng.int(1, 9)));
+            ed.type_text("(add-ball");
+            ed.wait("(and (harness-ghost) #t)", "a suggestion to drop", 20);
+            ed.key("C-g");
+            assert_eq!(ed.ghost(), None);
+            assert_eq!(ed.repl_line(), "(add-ball", "C-g dropped only the suggestion");
+            ed.key("C-g");
+            assert_eq!(ed.repl_line(), "");
+            ed.key("M-i");
+        }
+    }
+}
+
+/// The REPL, typed at, its steps in an order drawn from the seed: values,
+/// output, a form over two lines, the history walked, a break (an
+/// expression inside it, left a drawn way), USE-VALUE's value at its own
+/// prompt, a runaway stopped by M-x remote-interrupt; then in-package, and
+/// TAB, the hint and suggestions (taken, typed through, dropped) in the
+/// REPL's own package, mixed with more of the first kind. The first send
+/// asks whether to start SBCL, and is answered y.
 #[test]
 fn the_repl_typed_at() {
     need_sbcl!();
-    let mut ed = Edit::start("repl", "verbs.lisp", false);
-    // With the question turned on (init.scm's *ask-backend-on-send*), the
-    // first send asks whether to start SBCL, and y starts it.
+    let (mut rng, seed) = Rng::new("the_repl_typed_at");
+    let _said = SeedOnPanic("the_repl_typed_at", seed);
+    let mut ed = Edit::start("repl", "verbs.lisp", seed, rng.coin(), PackageBy::ModeLine, false);
     ed.value("(set! *ask-backend-on-send* #t)");
     ed.keys(&["C-c", "C-b"]);
     ed.answer_start_sbcl();
@@ -513,124 +969,32 @@ fn the_repl_typed_at() {
 
     ed.keys(&["C-c", "C-z"]);
     ed.wait("(equal? (%typing-pane) 2)", "the REPL to take the keyboard", 5);
-    assert_eq!(ed.prompt(), "CL-USER> ");
-    let enter = |ed: &mut Edit, line: &str| {
-        ed.type_text(line);
-        ed.key("return");
-    };
+    let mut repl = Repl { package: "CL-USER", history: Vec::new(), pending: String::new() };
+    assert_eq!(ed.prompt(), repl.prompt());
 
-    // A value; output and its value; a form over two lines.
-    enter(&mut ed, "(+ 1 2)");
-    ed.wait("(harness-saw? \"=> 3\")", "(+ 1 2)", 20);
-    assert_eq!(ed.value("(harness-saw? \"CL-USER> (+ 1 2)\")"), "#t", "the line, under its prompt");
-    enter(&mut ed, "(progn (format t \"hello~%\") :said)");
-    ed.wait("(harness-saw? \"=> :SAID\")", "the value after output", 20);
-    assert_eq!(ed.value("(harness-saw? \"hello\")"), "#t", "what it printed");
-    enter(&mut ed, "(list 1");
-    assert_eq!(ed.prompt(), " ".repeat("CL-USER> ".len()), "an open form continues under the prompt");
-    enter(&mut ed, "2)");
-    ed.wait("(harness-saw? \"=> (1 2)\")", "the two-line form", 20);
-    ed.snap("values-output-two-lines");
+    // Before in-package: the steps that need no verbs, drawn and ordered.
+    let mut anywhere = vec![Step::Arithmetic, Step::Output, Step::TwoLines, Step::History, Step::Break, Step::UseValue, Step::Interrupt];
+    rng.shuffle(&mut anywhere);
+    let cut = rng.int(1, anywhere.len() as i64 - 1) as usize;
+    let (before, after) = anywhere.split_at(cut);
+    let mut later: Vec<Step> = after.to_vec();
+    later.extend([Step::Complete, Step::Suggest, Step::SuggestDropped]);
+    if rng.coin() {
+        later.push(*rng.pick(&[Step::Complete, Step::Suggest, Step::History]));
+    }
+    rng.shuffle(&mut later);
+    eprintln!("  in CL-USER: {before:?}\n  in SHAPES-USER: {later:?}");
+    for step in before {
+        repl_step(*step, &mut ed, &mut repl, &mut rng);
+    }
+    ed.snap("before-in-package");
 
-    // The history: up brings the last line back; C-g clears it.
-    ed.key("up");
-    assert_eq!(ed.repl_line(), "(list 1\n2)");
-    ed.key("C-g");
-    assert_eq!(ed.repl_line(), "");
-
-    // in-package moves the prompt, and what is asked from the REPL.
-    enter(&mut ed, "(in-package :shapes-user)");
+    enter(&mut ed, &mut repl, "(in-package :shapes-user)");
+    repl.package = "SHAPES-USER";
     ed.wait("(equal? (repl-prompt) \"SHAPES-USER> \")", "the prompt to follow the package", 20);
-
-    // TAB, in the REPL's package (the buffer is in SHAPES); the hint.
-    ed.type_text("(add-ba");
-    ed.key("tab");
-    let menu = ed.menu();
-    assert!(menu.contains("\"add-ball\""), "{menu}");
-    ed.snap("repl-completion-menu");
-    ed.key("return");
-    assert_eq!(ed.repl_line(), "(add-ball");
-    ed.type_text(" ");
-    ed.wait("(string-prefix? \"(add-ball &key\" (harness-echo))", "the argument hint at the REPL", 5);
-    ed.snap("repl-argument-hint");
-    ed.type_text(":at '(1 1 1))");
-    ed.key("return");
-    ed.wait("(harness-saw? \"=> (:BALL (1 1 1) 1)\")", "the verb's value", 20);
-
-    // A suggestion at the REPL: asked at the line's end, told the REPL's
-    // earlier lines and the verb's signature, shown after the line; TAB
-    // takes it, return runs it.
-    ed.key("M-i");
-    ed.answer_next(" :size 2)");
-    ed.type_text("(add-box");
-    ed.wait("(and (harness-ghost) #t)", "a suggestion at the REPL", 20);
-    assert_eq!(ed.ghost().as_deref(), Some(" :size 2)"));
-    let asked = ed.last_prompt();
-    assert!(asked.contains("file: the REPL (lisp)"), "{asked}");
-    assert!(asked.contains("(add-box &key (size 1))\\nAdd a box of SIZE."), "{asked}");
-    assert!(asked.contains("(in-package :shapes-user)\\n"), "the REPL's earlier lines: {asked}");
-    ed.snap("repl-suggestion-shown");
-    ed.key("tab");
-    assert_eq!(ed.repl_line(), "(add-box :size 2)");
-    ed.key("return");
-    ed.wait("(harness-saw? \"=> (:BOX 2)\")", "the suggested line's value", 20);
-    // Typing what it says keeps the rest; C-g drops it, the line kept, and
-    // C-g again clears the line.
-    ed.answer_next(" :radius 4)");
-    ed.type_text("(add-ball");
-    ed.wait("(and (harness-ghost) #t)", "another suggestion", 20);
-    ed.type_text(" :r");
-    assert_eq!(ed.ghost().as_deref(), Some("adius 4)"), "typed through");
-    ed.key("C-g");
-    assert_eq!(ed.ghost(), None);
-    assert_eq!(ed.repl_line(), "(add-ball :r");
-    ed.key("C-g");
-    assert_eq!(ed.repl_line(), "");
-    ed.key("M-i");
-
-    // An error is a break: the prompt a level down, an expression inside
-    // it, `a` at the empty prompt to leave.
-    enter(&mut ed, "(car 5)");
-    ed.wait("(harness-saw? \"error: The value 5 is not of type LIST when binding LIST\")", "the error", 20);
-    assert_eq!(ed.prompt(), "SHAPES-USER[1]> ");
-    ed.snap("repl-break");
-    enter(&mut ed, "(+ 2 2)");
-    ed.wait("(harness-saw? \"=> 4\")", "a value inside the break", 20);
-    ed.type_text("a");
-    ed.wait("(equal? (repl-prompt) \"SHAPES-USER> \")", "the break to be left", 10);
-
-    // USE-VALUE: its number, its own prompt, the value typed there -- the
-    // hint and the suggester ask nothing of SBCL meanwhile, or what they
-    // asked would be taken for the value.
-    enter(&mut ed, "(+ 1 nope)");
-    ed.wait("(harness-saw-prefix? \"error: The variable NOPE is unbound.\")", "the unbound variable", 20);
-    let rows = ed.value("(harness-transcript)");
-    let n = rows
-        .split("\" \"")
-        .find_map(|r| r.trim_start_matches(['(', '"']).trim().split_once(": [USE-VALUE]").map(|(n, _)| n.trim().to_string()))
-        .expect("a USE-VALUE restart is listed");
-    ed.type_text(&n);
-    ed.wait("(equal? (repl-prompt) \"USE-VALUE value> \")", "USE-VALUE's prompt", 10);
-    ed.snap("use-value-asked");
-    enter(&mut ed, "(* 6 7)");
-    ed.wait("(harness-saw? \"=> 43\")", "the original form's value, with NOPE as 42", 20);
-    assert_eq!(ed.prompt(), "SHAPES-USER> ");
-
-    // A runaway: running, then stopped by M-x remote-interrupt, which is a
-    // break; leave it, and SBCL answers again.
-    enter(&mut ed, "(loop)");
-    std::thread::sleep(Duration::from_millis(300));
-    ed.wait("(positive? (%remote-running (sbcl-conn)))", "the loop to be running", 5);
-    ed.key("M-x");
-    ed.type_text("remote-interrupt");
-    ed.key("return");
-    ed.wait("(equal? (repl-prompt) \"SHAPES-USER[1]> \")", "the interrupt's break", 20);
-    ed.snap("interrupted");
-    ed.keys(&["C-c", "C-z"]);
-    ed.type_text("a");
-    ed.wait("(equal? (repl-prompt) \"SHAPES-USER> \")", "the interrupt's break to be left", 10);
-    enter(&mut ed, "(add-box)");
-    ed.wait("(harness-saw? \"=> (:BOX 1)\")", "SBCL still there", 20);
+    for step in &later {
+        repl_step(*step, &mut ed, &mut repl, &mut rng);
+    }
     ed.snap("after-everything");
 }
 
@@ -641,13 +1005,16 @@ fn the_repl_typed_at() {
 #[ignore]
 fn the_real_suggester_in_a_file_and_at_the_repl() {
     need_sbcl!();
-    let mut ed = Edit::start("real-claude", "verbs.lisp", true);
+    let (mut rng, seed) = Rng::new("the_real_suggester_in_a_file_and_at_the_repl");
+    let _said = SeedOnPanic("the_real_suggester_in_a_file_and_at_the_repl", seed);
+    let vi = rng.coin();
+    let mut ed = Edit::start("real-claude", "verbs.lisp", seed, vi, PackageBy::ModeLine, true);
     ed.keys(&["C-c", "C-b"]);
     ed.wait("(sbcl-running?)", "SBCL to start", 30);
     ed.wait("(harness-saw-prefix? \"=> #<PACKAGE \\\"SHAPES-USER\\\">\")", "the verbs to load", 30);
-    ed.find_file("scene.lisp");
+    ed.find_file("scenes/scene.lisp");
     ed.key("M-i");
-    ed.keys(&["G", "o"]);
+    ed.new_line_at_end();
     ed.type_text("(add-ball");
     ed.wait("(and (harness-ghost) #t)", "the model's suggestion", 60);
     let ghost = ed.ghost().unwrap();
@@ -655,7 +1022,10 @@ fn the_real_suggester_in_a_file_and_at_the_repl() {
     eprintln!("the file's suggestion: {ghost:?}");
     assert!(ghost.contains(":at") || ghost.contains(":radius") || ghost.contains(":name"), "the verb's own keywords: {ghost:?}");
     ed.key("tab");
-    ed.key("escape");
+    ed.done_typing();
+    if !vi {
+        ed.key("left");
+    }
     ed.key("C-M-x");
     ed.wait("(harness-saw-prefix? \"=> (:BALL \")", "the suggestion to run", 30);
 

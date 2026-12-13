@@ -1157,6 +1157,12 @@ fn with_doc<R>(id: u32, buf: u32, f: impl FnOnce(&mut Doc) -> R) -> Option<R> {
     with_view(id, |pane| pane.index_of(buf).map(|i| f(&mut pane.docs[i])))
 }
 
+/// Buffer `buf`'s text, shown or not -- what M-. reads of every open Lisp
+/// buffer (27-lisp). None for no such buffer.
+pub fn buffer_contents(id: u32, buf: u32) -> Option<String> {
+    with_doc(id, buf, |d| buffer_text(&d.editor))
+}
+
 /// The file `buf` visits, if any.
 pub fn buffer_path(id: u32, buf: u32) -> Option<String> {
     with_doc(id, buf, |d| d.path.clone()).flatten()

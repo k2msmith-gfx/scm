@@ -648,3 +648,28 @@ reader (L4), and a question asked while that was out was refused as "SBCL
 is busy", so the hint (which asks once a form) never came. lisp-ask now
 waits behind the reader's check, which is milliseconds, and still refuses
 behind a send that may run for ever.
+
+**Each run is different** (Kevin, 2026-12-12: "modify it to use different
+combinations so the test is different each time"). A seed draws how the
+person works: vi or Emacs keys; the scene's package by its mode line or by
+a directory rule in the config; how much of a name is typed before TAB and
+whether return or tab takes the row; the numbers, which keywords are given
+and in what order; a suggestion with its blank or without, over lines or
+on one, typed partly through or not; which error is sent from the file and
+how its break is left (`a`, `:abort`, `:top`); and the REPL's steps
+themselves, shuffled, some before `in-package` and some after, a step
+sometimes twice. The seed is printed; `EDIT_HARNESS_SEED=N` repeats a run,
+and a failure says the command that does. 25 runs in a row (50 sessions)
+passed after the two faults the drawn runs found:
+
+- **M-. from a scene could not reach the verbs** when the project has no
+  `.asd` or `.git`: only the buffer on screen and the files under its
+  project root were searched, and a scene in `scenes/` had `scenes/` for
+  its root. Every run failed this way, because the fixed test had opened
+  the verbs file first. Every open Lisp buffer visiting a file is now
+  searched as it stands (`%buffer-text`, new).
+- **Up after walking the history and C-g showed the wrong line**: C-g
+  cleared the line but kept its place in the history, so Up after walking
+  back three lines showed the fourth. A cleared line now starts again from
+  the last line entered (04-minibuffer, edit-quit), and standalone.rs's REPL
+  test pins it.

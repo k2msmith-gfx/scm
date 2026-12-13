@@ -515,7 +515,11 @@
       (let ((c (%edit :on-cancel))) (when c (c)))
       (mini-dismiss)
       (echo "Quit"))
-    (else (edit-set "" 0))))
+    ; A cleared line is a fresh one: up starts again from the line entered
+    ; last. It kept its place in the history, and up after walking back
+    ; three and C-g showed the FOURTH line back (found by
+    ; tests/sbcl_harness.rs's drawn orders, 2026-12-12).
+    (else (%edit! :hist #f) (edit-set "" 0))))
 
 ; ── The minibuffer instance ────────────────────────────────────────────────
 

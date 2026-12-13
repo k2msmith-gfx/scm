@@ -444,6 +444,14 @@ prim! {
 }
 
 prim! {
+    /// `(%buffer-text id buf)` — buffer `buf`'s text, shown or not; #f for
+    /// no such buffer.
+    "%buffer-text", fn buffer_text_prim(id: num, buf: num) {
+        crate::editorpane::buffer_contents(id as u32, buf as u32).map_or(Out::Nil, Out::Text)
+    }
+}
+
+prim! {
     /// `(%buffer-set-path id buf path-or-nil)` — point `buf` at a file.
     "%buffer-set-path", fn buffer_set_path_prim(id: num, buf: num, path: opt_text) {
         let id = id as u32;
@@ -940,6 +948,7 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         editor_buffer_close::install(interp)?,
         editor_active_buffer::install(interp)?,
         buffer_path_prim::install(interp)?,
+        buffer_text_prim::install(interp)?,
         buffer_set_path_prim::install(interp)?,
         watch_take_prim::install(interp)?,
         files_watch_prim::install(interp)?,

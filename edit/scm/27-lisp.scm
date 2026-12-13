@@ -499,9 +499,19 @@ error, and a REPL line whole when its brackets close."
 (define (lisp-definition-sites name)
   (let* ((eid (editor-pane-id))
          (path (real-file (buffer-path (%editor-active-buffer eid))))
-         (here (if path
-                   (%lisp-definitions path name (list (list path (%text (%editor-text eid)))))
-                   '()))
+         ; Every open Lisp buffer that visits a file, as it stands: one
+         ; outside this file's project still counts -- a definition sent from
+         ; it is known nowhere else (SBCL keeps no file for it). Only the
+         ; buffer on screen was passed, and from a scene in scenes/ of a
+         ; folder with no .asd or .git, M-. could not reach verbs.lisp, open
+         ; beside it (found by tests/sbcl_harness.rs, 2026-12-12).
+         (open (filter-map (lambda (b)
+                             (let ((p (real-file (%buffer-path eid b))))
+                               (and p
+                                    (let ((l (%buffer-language eid b))) (and l (equal? (%text l) "lisp")))
+                                    (list p (%text (%buffer-text eid b))))))
+                           (%buffer-mru eid)))
+         (here (if path (%lisp-definitions path name open) '()))
          (loaded (if (sbcl-running?)
                      (let ((s (lisp-ask (sbcl-conn) (lisp-call "definitions-in" (lisp-buffer-package) name))))
                        (if (list? s) (filter (lambda (site) (and (list? site) (= (length site) 4))) s) '()))
