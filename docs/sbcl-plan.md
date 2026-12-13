@@ -605,3 +605,46 @@ leaves the main thread free.
   what you want to use first. *Recommend L1–L3, then L7, then L4–L6.*
   Two things stay out: stepping (SBCL's stepper is its own protocol), and
   SLIME's inspector.
+
+## The harness: SBCL as a person uses it (2026-12-12)
+
+`edit/tests/sbcl_harness.rs` runs the real `edit` binary in film mode
+(`EDIT_FILM_PORT`): window hidden, keys injected one at a time through the
+code the window's own key events take, a real SBCL behind it, and the
+editor's config the harness's own (`EDIT_INIT`, which keeps HOME and so the
+`claude` login). It asserts what a person looks at -- the buffer, the REPL's
+transcript and prompt, the echo line, the completion menu, the dimmed
+suggestion -- and saves a frame at each step to
+`target/tmp/edit-sbcl-harness/<test>/`.
+
+- **A file**: C-c C-b loads the verbs (SBCL starting unasked), C-x C-f
+  opens a scene, and with vi's keys: TAB's menu of the package's names, the
+  argument hint, C-M-x and C-x C-e, a suggestion taken with TAB (and one
+  answered with no blank before its keyword, shown with one) and one dropped
+  with C-g, M-. to a definition, an error sent from the file served as a
+  break at the REPL and left with `a`.
+- **The REPL**: the start question answered `y`, values and output, a form
+  over two lines, the history, C-g, in-package, TAB and the hint in the
+  REPL's package, a suggestion shown, typed through, taken, dropped, a
+  break, USE-VALUE's value at its own prompt, and M-x remote-interrupt of a
+  runaway.
+- **The real `claude`**, ignored by default (slow, billed, not repeatable
+  word for word): `cargo test --release -p edit --test sbcl_harness --
+  --ignored`.
+
+Suggestions otherwise come from a stand-in `claude` the harness writes,
+which records each prompt and answers what the test chose, so the whole
+path runs and what the model was told is checked exactly. Every test skips,
+saying so, without `sbcl` on the PATH.
+
+What it found on its first runs: up at the REPL brought back the FIRST line
+entered, not the last (the REPL kept its history newest first, the line
+editor reads it oldest first); and the real model's `:at …` after
+`(add-ball` was taken as `(add-ball:at …`, a symbol of a package ADD-BALL
+(27-lisp's lisp-keyword-spacing now puts the blank in unless SBCL says the
+word names a package); and the argument hint went missing at random, half
+the runs, as a form was typed -- every edit puts the buffer to SBCL's
+reader (L4), and a question asked while that was out was refused as "SBCL
+is busy", so the hint (which asks once a form) never came. lisp-ask now
+waits behind the reader's check, which is milliseconds, and still refuses
+behind a send that may run for ever.

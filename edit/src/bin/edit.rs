@@ -29,8 +29,16 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
 use winit::window::{Window, WindowId};
 
+/// The user's init file: `EDIT_INIT` when it is set -- a path, or empty
+/// for none, which is how a harness (tests/sbcl_harness.rs) runs the editor
+/// without the account's own config while keeping its HOME, and so its
+/// `claude` login -- else ~/.config/edit/init.scm.
 fn init_path() -> Option<std::path::PathBuf> {
-    std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config/edit/init.scm"))
+    match std::env::var_os("EDIT_INIT") {
+        Some(p) if p.is_empty() => None,
+        Some(p) => Some(p.into()),
+        None => std::env::var_os("HOME").map(|h| std::path::Path::new(&h).join(".config/edit/init.scm")),
+    }
 }
 
 /// A film script's hold on the program (`edit::film`): `EDIT_FILM_PORT`

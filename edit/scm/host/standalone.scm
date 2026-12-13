@@ -393,7 +393,13 @@ the shell's own (edit/scm/)?"
   (set! *repl-prompt-shown* (repl-prompt))
   (set! *repl-hint-head* #f)
   (set! *suggest-repl-last* "")
-  (edit-start 2 *repl-prompt-shown* repl-submit :history (lambda () *repl-history*) :on-change repl-typed))
+  (edit-start 2 *repl-prompt-shown* repl-submit
+              ; The line editor's history runs oldest first (the agent's
+              ; does), so up is the line entered last; this one is kept
+              ; newest first, and up brought back the FIRST line entered
+              ; (found by tests/sbcl_harness.rs, 2026-12-12).
+              :history (lambda () (reverse *repl-history*))
+              :on-change repl-typed))
 
 ; AT THE REPL'S LINE, AS IN A BUFFER (Kevin, 2026-12-12: "is completion and
 ; suggestor available in the repl?"): TAB completes in the REPL's own

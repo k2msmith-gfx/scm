@@ -214,7 +214,10 @@
 (define (suggest-trim text before after)
   "TEXT, a model's answer to be inserted between BEFORE and AFTER in the
   active buffer, as it is shown: see the note above. \"\" for nothing."
-  (%text (%suggest-shape (suggest-language) text before after)))
+  (let ((language (suggest-language)))
+    (%text (%suggest-shape language
+                           (if (equal? language "lisp") (lisp-keyword-spacing before text) text)
+                           before after))))
 
 ; What was shown and what was taken — for (suggest-status), and, where a
 ; host names a file, a line each for a day's tally.

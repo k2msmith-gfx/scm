@@ -184,8 +184,13 @@ The one running stops first; M-x remote-stop stops it."
   ; Nor while a restart waits for its value: what is sent next IS the
   ; value, and a question asked then (the REPL's hint, as the value is
   ; typed) would be taken for it.
+  ; Busy with the reader's check of the buffer (below) is not busy: that
+  ; is milliseconds, and the question waits behind it. Refused, the
+  ; argument hint went missing at random as a form was typed -- the check
+  ; follows every edit (found by tests/sbcl_harness.rs, 2026-12-12).
   (and (not *sbcl-asking*)
-       (zero? (%remote-running conn))
+       (let ((n (%remote-running conn)))
+         (or (zero? n) (and %sbcl-reading (= n 1))))
        (guard (e (#t #f))
          (let ((r (%remote-eval conn call #f 5)))
            (and (eq? (%alist-ref r :status #f) 'ok)
@@ -412,6 +417,31 @@ error, and a REPL line whole when its brackets close."
 ; The last names asked of and what was said: typing within one form asks
 ; the same, and a send (which may define something) forgets it.
 (define *lisp-hints-last* (cons #f '()))
+
+; A keyword answered straight after a word: the model is asked to begin
+; with a blank there and does not always (2026-12-12, the real one, after
+; `(add-ball`: `:at '(0 0 0) :radius 1`, which taken read as a symbol AT of
+; a package ADD-BALL). Glued is right only after a package's name --
+; `alexandria` and `:when-let` -- and the running SBCL knows its packages,
+; so the blank goes in unless the word names one there. With no SBCL to
+; ask, it goes in: a verb and its keywords are what is usually typed.
+(define (lisp-keyword-spacing before text)
+  "TEXT, an answer to be inserted after BEFORE, with a blank put before a
+  leading `:` that would otherwise join the word before it, unless that
+  word names a package the running SBCL has."
+  (let* ((n (string-length before))
+         (last (and (positive? n) (string-ref before (- n 1)))))
+    (if (and (positive? (string-length text))
+             (char=? (string-ref text 0) #\:)
+             last
+             (not (char-whitespace? last))
+             (not (memv last '(#\( #\[ #\' #\` #\, #\# #\: #\|))))
+        (let ((word (substring before (editor-token-start before n) n)))
+          (if (and (sbcl-running?)
+                   (eq? (lisp-ask (sbcl-conn) (string-append "(and (find-package " (lisp-string (string-upcase word)) ") t)")) 'T))
+              text
+              (string-append " " text)))
+        text)))
 
 (define (take-at-most xs n)
   (if (> (length xs) n) (take xs n) xs))

@@ -543,7 +543,9 @@ pub fn shape(lang: &'static dyn crate::language::Language, before: &str, text: &
         let opens_on_symbol = matches!(first, '(' | '[' | '{' | '"') && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | '\'' | '`' | ',' | '@' | '#');
         // `add-cuboid:size` reads as one symbol in Scheme; nobody means it.
         // In Common Lisp it is a symbol of a package, and `alexandria` may
-        // well be followed by `:when-let`.
+        // well be followed by `:when-let` -- which only the running Lisp
+        // can tell from `add-ball` followed by `:at`, so the shell decides
+        // that before it shapes (27-lisp, lisp-keyword-spacing).
         let keyword_on_symbol = !lisp && first == ':' && !last.is_whitespace() && !matches!(last, '(' | '[' | '{' | ':' | '\'' | '#');
         if after_closed || opens_on_symbol || keyword_on_symbol {
             text.insert(0, ' ');
