@@ -221,7 +221,12 @@ thread, which has no one to answer it to.")
 
 (defstruct job fn wait (done (sb-thread:make-semaphore)) values condition package out)
 
+(defvar *jobs-running* nil
+  "Is the main thread in RUN-MAIN-THREAD-JOBS? Not in an image edit
+attached to (swank-plan W8): its main thread is the program's.")
+
 (defun run-main-thread-jobs ()
+  (setf *jobs-running* t)
   (loop
     (sb-thread:wait-on-semaphore *jobs-ready*)
     (let ((job (sb-thread:with-mutex (*lock*)
@@ -246,8 +251,14 @@ default) returns its values here, prints what it prints with the send's
 output, and raises here what it raises; giving the send up gives FN up
 too. With WAIT nil, return at once and leave FN running — an event loop
 that never returns — its errors in `*main-thread-error*`."
-  (if (eq sb-thread:*current-thread* (sb-thread:main-thread))
-      (funcall fn)
+  (cond
+    ((eq sb-thread:*current-thread* (sb-thread:main-thread))
+      (funcall fn))
+    ((not *jobs-running*)
+      (error "The main thread is this program's own, not edit's: edit attached to it ~
+              (M-x sbcl-connect), and nothing there runs jobs. Call FN from the program's ~
+              own loop, or let edit start the SBCL (M-x sbcl-start)."))
+    (t
       (let ((job (make-job :fn fn :wait wait :package *package* :out (and wait *standard-output*))))
         (sb-thread:with-mutex (*lock*) (push job *jobs*))
         (sb-thread:signal-semaphore *jobs-ready*)
@@ -265,7 +276,7 @@ that never returns — its errors in `*main-thread-error*`."
                   (sb-thread:main-thread)
                   (lambda () (when (eq *job* job) (throw job nil))))))))
           (when (job-condition job) (error (job-condition job)))
-          (values-list (job-values job))))))
+          (values-list (job-values job)))))))
 
 (defmacro with-main-thread ((&key (wait t)) &body body)
   "BODY on the process's main thread: `on-main-thread`."

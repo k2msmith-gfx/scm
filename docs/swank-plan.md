@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger), W5 (finding things), W6 (the inspector) and W7 (the small ones) are built; W8 onwards is not. Kevin took D1–D3 as
+Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger), W5 (finding things), W6 (the inspector), W7 (the small ones) and W8 (attaching) are built; W9 is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -518,6 +518,38 @@ Emacs with one `common-lisp-indent-function` property per symbol name.
 
 Test: `the_small_ones_each_answer`, one check each, the indent before and
 after the macro is sent and of a loaded system's macro.
+
+## W8 as built (2026-12-13)
+
+`M-x sbcl-connect HOST:PORT` (30-swank) attaches to a Swank some program
+started -- `(swank:create-server :port 4005 :dont-close t)` in a cl-ray or
+cl-wgpu image -- as the SBCL Lisp buffers send to. In order: the
+connection (`~/.slime-secret` first, W1), `connection-info` for the
+version (a Swank other than 2.32 is said in the echo, not refused), the
+contribs edit uses (each `ignore-errors`: one missing costs what it gives),
+**serve.lisp sent as text** and loaded compile-only (the image may be on
+another machine; it is what completion, describe, the sends and a
+buffer's package are answered by), then the REPL. `M-x remote-stop`
+detaches: the close kills only a process edit started, and says "detached
+from SBCL at …, which runs on".
+
+What differs in an image edit did not start:
+
+- **The read check is off** (brackets only): it locks every package for a
+  moment, which the program's own threads would trip on.
+- **Swank's settings are left as they are.** Edit's own SBCL turns off
+  `*configure-emacs-indentation*` and routes the REPL through
+  `locked-repl-eval`; an attached image may have Emacs on it as well, which
+  wants both as SLIME set them.
+- **`with-main-thread` raises** rather than waits: the main thread is the
+  program's, and nothing there runs edit's jobs (`*jobs-running*`).
+
+Test: `sbcl_connect_attaches_and_detaches_leaving_the_image_running` -- an
+SBCL started with `create-server` stands in for cl-ray: attach, a name it
+defined completes, a defun sent from a buffer is called by a second client
+connected at the same time (Emacs's place), `on-main-thread` refuses, and
+after detaching the image runs and answers. Not tried against a real
+cl-ray: the plan's exit names one, and k2's own use is that check.
 
 ## Stages
 

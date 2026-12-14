@@ -514,8 +514,10 @@ error, and a REPL line whole when its brackets close."
   ; Put the next changed Lisp buffer to SBCL, when SBCL can take it.
   ; Only with nothing of the user's running, nor held in a break: the
   ; check waits for SBCL's evaluation lock (serve.lisp's *eval-lock*).
+  ; Not in an image edit attached to (W8): the check locks every package
+  ; for a moment, which the program's own threads would trip on.
   (when (and *sbcl-read-check* (not %sbcl-reading) (not *sbcl-asking*)
-             (sbcl-running?) (zero? (sbcl-sends-running)) (zero? *sbcl-level*))
+             (sbcl-running?) (not (swank-attached?)) (zero? (sbcl-sends-running)) (zero? *sbcl-level*))
     (and-let* ((next (%read-pending "lisp")))
       (let ((path (car next)) (version (cadr next)) (text (caddr next)))
         (define (heard said)

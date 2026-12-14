@@ -2154,6 +2154,92 @@ mod sbcl_tests {
         close(c);
     }
 
+    /// Attaching (swank-plan W8): an SBCL some program started with
+    /// `(swank:create-server)` -- standing in for cl-ray -- is attached to,
+    /// a name it defined completes, a form sent from a buffer defines a
+    /// function a second client (Emacs, attached at the same time) can
+    /// call, `with-main-thread` refuses rather than waits, and detaching
+    /// leaves the image running and answering.
+    #[test]
+    fn sbcl_connect_attaches_and_detaches_leaving_the_image_running() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-sbcl-attach-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let unquote = |v: String| v.trim_matches('"').to_string();
+        let src = unquote(s.eval_to_string("(car (%swank-home))").unwrap());
+        let fasl = unquote(s.eval_to_string("(cdr (%swank-home))").unwrap());
+        let port_file = dir.join("port");
+        let lisp_path = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+        let mut image = std::process::Command::new("sbcl")
+            .args(["--noinform", "--no-userinit", "--load", &format!("{src}/swank-loader.lisp")])
+            .args(["--eval", &format!("(setf swank-loader:*fasl-directory* \"{fasl}/\")")])
+            .args(["--eval", "(swank-loader:init :setup nil)"])
+            .args(["--eval", "(defun cl-user::attached-verb (x) (* 2 x))"])
+            .args([
+                "--eval",
+                &format!(
+                    "(with-open-file (o \"{}\" :direction :output :if-exists :supersede) (print (swank:create-server :port 0 :dont-close t) o))",
+                    lisp_path(&port_file)
+                ),
+            ])
+            .args(["--eval", "(loop (sleep 1))"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sbcl");
+        let t0 = std::time::Instant::now();
+        let port = loop {
+            if let Ok(t) = std::fs::read_to_string(&port_file)
+                && let Ok(p) = t.trim().parse::<u16>()
+            {
+                break p;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(120), "the image's Swank did not start");
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let addr = format!("127.0.0.1:{port}");
+        let file = dir.join("attach.lisp");
+        std::fs::write(&file, "(defun attached-new (y) (+ y (attached-verb y)))\n").unwrap();
+        s.call(&format!("(open-path \"{}\")", lisp_path(&file)));
+        s.call(&format!("(sbcl-connect \"{addr}\")"));
+        assert_eq!(s.eval_to_string("(swank-attached?)").unwrap(), "#t", "attached");
+        let echo = crate::textpane::lines(crate::app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        assert!(echo.starts_with(&format!("attached to SBCL at {addr}")) && !echo.contains("written against"), "{echo}");
+        // A name the image defined completes.
+        let names = s.eval_to_string("((backend-op (lisp-backend (sbcl-conn)) :complete) \"attached-v\")").unwrap();
+        assert!(names.to_lowercase().contains("attached-verb"), "{names}");
+        // A form sent from the buffer.
+        s.call("(%editor-goto-line 1 0) (eval-defun)");
+        assert!(s.settle(30.0), "the send");
+        // Emacs, attached too, sees it.
+        let other = format!(
+            "(let* ((c (%swank-connect \"{addr}\")) (v (%swank-ask c \"(cl:funcall (cl:intern \\\"ATTACHED-NEW\\\" :cl-user) 5)\" \"COMMON-LISP-USER\" 10))) (%swank-close c) v)"
+        );
+        assert_eq!(s.eval_to_string(&other).unwrap(), "(:ok 15)", "a second client calls what edit defined");
+        // The main thread is the program's: with-main-thread says so.
+        let refused = s
+            .eval_to_string("(lisp-ask (sbcl-conn) \"(cl:handler-case (edit-serve:on-main-thread (cl:lambda () 1)) (cl:error (c) (cl:princ-to-string c)))\")")
+            .unwrap();
+        assert!(refused.contains("program's own"), "{refused}");
+        // Detached: the image runs on, and answers.
+        s.call("(remote-stop)");
+        let echo = crate::textpane::lines(crate::app::MINIBUFFER).last().map(|(_, l)| l.clone()).unwrap_or_default();
+        assert!(echo.starts_with("detached from SBCL at"), "{echo}");
+        assert_eq!(s.eval_to_string("(swank-attached?)").unwrap(), "#f");
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(image.try_wait().unwrap().is_none(), "the image still runs");
+        assert_eq!(s.eval_to_string(&other).unwrap(), "(:ok 15)", "and still answers");
+        let _ = image.kill();
+        let _ = image.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// SLIME's small ones (swank-plan W7), one check each: macroexpand
     /// once and fully, disassemble, apropos, the full describe, trace on and
     /// off, threads listed and one killed, a system loaded, and a macro

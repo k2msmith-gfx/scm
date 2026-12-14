@@ -71,13 +71,87 @@
 
 (hash-table-set! *backend-transports* "sbcl"
   (list (cons :start (lambda (program args dir)
+                       (set! *swank-attached* #f)
                        (if (swank-server?)
                            (swank-start-conn program (swank-sbcl-args) dir)
                            (%remote-start program 0 args dir))))
         (cons :address (lambda (conn) (if (swank-server?) (and (not (%swank-closed conn)) (%swank-address conn)) (%remote-address conn))))
-        (cons :close (lambda (conn) (if (swank-server?) (%swank-close conn) (%remote-close conn))))
+        (cons :close (lambda (conn)
+                       (if (swank-server?)
+                           (let ((was *swank-attached*))
+                             (set! *swank-attached* #f)
+                             (%swank-close conn)
+                             (and was (string-append "detached from SBCL at " was ", which runs on")))
+                           (%remote-close conn))))
         (cons :interrupt (lambda (conn) (if (swank-server?) (swank-interrupt conn) (%remote-interrupt conn))))
         (cons :subscribe (lambda (conn) (unless (swank-server?) (%remote-subscribe conn))))))
+
+; ── Attaching (W8) ────────────────────────────────────────────────────────
+
+(define *swank-version* "2.32")   ; what this client was written against (D1)
+(define *swank-attached* #f)      ; "HOST:PORT" while attached to an image edit did not start
+
+(define (swank-load-serve! conn)
+  ; serve.lisp into an image edit did not start, sent as text (the image
+  ; may be on another machine): what completion, describe, the sends and
+  ; the read of a buffer's package are answered by. Compiled only, so its
+  ; own listener does not start. #t, or why not.
+  (let* ((text (slurp (%edit-path "sbcl/serve.lisp")))
+         (form (string-append "(cl:let ((cl:*features* (cl:cons :edit-serve-compile-only cl:*features*)))"
+                              " (cl:load (cl:make-string-input-stream " (lisp-string text) ")) cl:t)")))
+    (match (%swank-ask conn form "COMMON-LISP-USER" *swank-start-secs*)
+      ((:ok #t) #t)
+      (other (*show-value* other)))))
+
+(define (sbcl-connect (addr #f))
+  "Attach to a Swank some other program started -- a cl-ray rendering, a
+  cl-wgpu window, anything that ran `(swank:create-server :port 4005
+  :dont-close t)` -- as SBCL, the backend Lisp buffers send to: SLIME's
+  slime-connect. Edit's part (serve.lisp) is loaded into it over the
+  connection; a Swank other than 2.32 is warned of, not refused. Emacs can
+  be attached to the same image at the same time. M-x remote-stop detaches
+  and leaves the image running. ~/.slime-secret is sent first, as Swank
+  asks, when there is one."
+  (cond
+    ((not addr) (read-minibuffer "Attach to Swank at: " sbcl-connect #f "127.0.0.1:4005"))
+    ((not (swank-server?)) (echo "sbcl-connect needs SBCL over Swank (*sbcl-server* 'swank)"))
+    (else
+      (echo "attaching to " addr "…")
+      (stop-backends)
+      (let* ((conn (%swank-connect addr))
+             (info (match (%swank-ask conn "(swank:connection-info)" "COMMON-LISP-USER" 10)
+                     ((:ok plist) plist)
+                     (other (%swank-close conn) (raise (string-append "sbcl-connect: " addr " did not answer as Swank: " (*show-value* other))))))
+             (version (plist-get info :version #f)))
+        ; The contribs edit asks of: each as the image can, one missing
+        ; costing only what it gives.
+        (for-each (lambda (c) (%swank-ask conn (string-append "(cl:ignore-errors (swank:swank-require '(" c ")))") "COMMON-LISP-USER" 60))
+                  *swank-contribs*)
+        (let ((loaded (swank-load-serve! conn)))
+          (unless (eq? loaded #t)
+            (%swank-close conn)
+            (raise (string-append "sbcl-connect: edit's part did not load into " addr ": " loaded))))
+        (match (%swank-ask conn "(swank-repl:create-repl nil)" "COMMON-LISP-USER" 30)
+          ((:ok (pkg prompt)) (set! *sbcl-repl-package* prompt))
+          (other (%swank-close conn) (raise (string-append "sbcl-connect: Swank's REPL did not start: " (*show-value* other)))))
+        (swank-reset!)
+        (set! *remote* conn)
+        (let ((prompt *sbcl-repl-package*))
+          (remote-took! "sbcl")             ; resets the package to CL-USER
+          (set! *sbcl-repl-package* prompt))
+        (set! *swank-attached* addr)
+        (swank-prompt-refresh)
+        (echo "attached to SBCL at " addr
+              (if (equal? version *swank-version*)
+                  ""
+                  (string-append " -- its Swank is " (if (string? version) version "of no version")
+                                 ", this client was written against " *swank-version* ": a call may fail"))
+              "; M-x remote-stop detaches and leaves it running")
+        conn))))
+
+(define (swank-attached?)
+  ; Is the SBCL in use an image edit attached to, not one it started?
+  (and *swank-attached* (sbcl-running?) #t))
 
 ; ── What is out, and the break ────────────────────────────────────────────
 

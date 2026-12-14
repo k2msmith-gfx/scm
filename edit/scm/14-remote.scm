@@ -547,10 +547,13 @@ the editor's image's again."
   (if (not *remote*)
     (begin (echo "no backend running") #f)
     (begin
-      ((transport-op *remote-kind* :close) *remote*)
-      (set! *remote* #f)
-      (status-refresh)
-      (echo *remote-kind* " stopped — the REPL is the editor's image's")
+      ; A close may say what it did instead (an attached image detached
+      ; from, not stopped), as a string.
+      (let ((said ((transport-op *remote-kind* :close) *remote*)))
+        (set! *remote* #f)
+        (status-refresh)
+        (echo (if (string? said) said (string-append *remote-kind* " stopped"))
+              " — the REPL is the editor's image's"))
       #t)))
 
 (define (remote-interrupt)
