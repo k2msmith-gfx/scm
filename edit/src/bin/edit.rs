@@ -618,4 +618,5 @@ fn main() {
     }
     // The Schemes this editor started end with it.
     edit::scm_binding::remote::close_all();
+    edit::scm_binding::swank::close_all();
 }

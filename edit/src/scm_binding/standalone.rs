@@ -1741,6 +1741,7 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
             assert_eq!(name(&mut s), "\"this image\"", "stopped, the editor's again");
         }
         super::super::remote::close_all();
+        super::super::swank::close_all();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

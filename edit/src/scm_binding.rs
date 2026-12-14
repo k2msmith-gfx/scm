@@ -163,6 +163,7 @@ mod lisp;
 mod pipe;
 mod readcheck;
 pub mod remote;
+pub mod swank;
 pub mod standalone;
 mod suggest;
 mod term;
@@ -301,6 +302,7 @@ pub fn install(interp: &mut scm::Interp, installed: &mut dyn FnMut(&str)) -> Res
         .chain(breaks::install(interp)?)
         .chain(term::install(interp)?)
         .chain(remote::install(interp)?)
+        .chain(swank::install(interp)?)
         .chain(lsp::install(interp)?)
         .chain(warn::install(interp)?)
         .chain(agent::install(interp)?)

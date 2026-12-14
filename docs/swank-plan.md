@@ -1,6 +1,8 @@
 # Swank in `edit` — plan, 2026-12-13
 
-**PROPOSED. W0 (the measurements) is done and below; nothing is built.**
+**IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
+Swank comes from) are built; W3 onwards are not. Kevin took D1–D3 as
+recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
 edit. it's difficult to beat what slime/sly does already. What is the best
@@ -239,6 +241,97 @@ through the connection, and says so when the version is not the one the
 client was written against. `~/.slime-secret`, where there is one, is sent
 first, as Swank expects.
 
+## The sends (Kevin, 2026-12-13: "can we support all the send functions in slime")
+
+Every SLIME send is one Swank call, so each is a key and a few lines in
+`30-swank.scm`, no server work. **`C-c C-b` stays eval-buffer** (Kevin),
+where SLIME has interrupt; the whole-buffer send is on `C-c C-k` too, and
+interrupt stays `M-x remote-interrupt`. `C-c C-c` in a Lisp buffer becomes
+SLIME's compile; in a Scheme buffer it stays eval-defun.
+
+| key | what | Swank's call |
+|---|---|---|
+| `C-x C-e` | the expression before the point | `interactive-eval` |
+| `C-M-x` | the top-level form: compiled when its head begins `def` (D2), else evaluated | `compile-string-for-emacs` / `interactive-eval` |
+| `C-c C-c` | the top-level form, compiled | `compile-string-for-emacs` |
+| `C-c C-r` | the region, evaluated | `interactive-eval-region` |
+| `C-c M-c` | the region, compiled | `compile-string-for-emacs` |
+| `C-c C-b` | the buffer (as today) | `compile-string-for-emacs` of its text |
+| `C-c C-k` | the file, compiled and loaded (a buffer with no file: as `C-c C-b`) | `compile-file-for-emacs`, `load-file` |
+| `C-c M-k` | the file, compiled, not loaded | `compile-file-for-emacs` |
+| `C-c C-l` | a file, loaded | `load-file` |
+| `C-c :` | an expression typed in the minibuffer | `interactive-eval` |
+| `C-c C-p` | the expression before the point, pretty-printed into a pane | `pprint-eval` |
+| `C-u C-x C-e` | the expression's value inserted at the point | `eval-and-grab-output` |
+| `C-c E` | a variable's value, edited in the minibuffer | `value-for-editing`, `commit-edited-value` |
+| `C-c C-u` | undefine the function at the point | `undefine-function` |
+
+## W1 as built (2026-12-13)
+
+`edit/src/scm_binding/swank.rs`, about 600 lines with its tests.
+
+- **The reader** reads what Swank prints into an `Sx` (it can cross
+  threads), and that into a `Val` on the UI thread: `nil` the empty list,
+  `t` `#t`, a keyword a keyword, any other symbol a symbol as printed,
+  `(a . b)` a `Val::Pair`. Pinned by every message shape W0 recorded and
+  2,000 random data printed and read back.
+- **The reader thread** answers `:ping` itself, acknowledges output
+  (`:write-done`) at once while the shell's queue is under 256 unread
+  messages and at the next poll past that, and routes a `:return` to the
+  one waiting for it.
+- **A question's break is aborted by the client.** `%swank-ask` asks on a
+  worker of its own; a `:debug` whose pending ids are only questions (or
+  questions given up after their timeout) is answered with
+  `throw-to-toplevel` on its thread, and its `:debug-*` events never reach
+  the shell. The ask answers `(:abort …)`.
+- **A request's FORM is read by Swank in its I/O package, which uses no
+  other** — found here: `(list …)` raised "undefined function EQ" from
+  inside `with-main-thread`. Every form the shell builds names each symbol
+  with its package (`swank:`, `cl:`, `edit-serve:`) and carries the user's
+  code as strings, as SLIME does.
+- The prims: `%swank-start`, `-connect`, `-address`, `-closed`, `-close`,
+  `-rex` (async; its `:return` comes through the poll), `-ask` (waits),
+  `-send` (a message as it is: `:emacs-interrupt`, `:emacs-return-string`),
+  `-poll`, `-pending`, `-home`, and `%lisp-string`. `~/.slime-secret` is
+  sent first when there is one.
+
+Tests (`swank.rs`, `sbcl_tests`, skipped without `sbcl`):
+`swank_answers_as_w0_measured` — connection-info says 2.32; the REPL's
+output and values; `interactive-eval`'s `=> 1, 2`; a question answered in
+under a second while the REPL thread sleeps 1.5 s; a break, a restart at a
+stale level ignored, out by `sldb-abort`; `(read-line)` answered; a
+runaway interrupted to a break with CONTINUE; a flood of output
+interrupted; a question that breaks answering `(:abort …)` with no break
+reaching the shell; a second client seeing the first's definition. And
+`a_closed_swank_fails_what_is_out`: the image exits under a running send,
+which fails, and the connection says it closed.
+
+## W2 as built (2026-12-13)
+
+- **`edit/sbcl/swank/`** holds v2.32's SBCL set unmodified (27 files,
+  15,162 lines with the contribs `swank-loader:*contribs*` names, which its
+  setup compiles), `VENDORED.md` saying where each came from and the one
+  file whose licence is not public domain (`swank/match.lisp`: keep its
+  notice), and a stand-in `slime.el` carrying only the version line
+  `swank-loader` reads.
+- **Compiled in** (`SWANK_FILES`), and written out under
+  `~/.cache/edit/swank-2.32/src` when the tree is gone, a file only when it
+  differs. Compiled files go to `~/.cache/edit/swank-2.32/fasl` either way.
+  `every_swank_file_is_compiled_in` fails until a new file is in both.
+- **`serve.lisp` loads beside Swank as a library**, before Swank listens,
+  with `:edit-serve-compile-only` on `*features*` so it does not start its
+  own server; the main thread then runs its job loop
+  (`edit-serve::run-main-thread-jobs`). So `read-check`, `hints-in`,
+  `with-main-thread` and the rest are there from W3's first send, and the
+  cut to `extras.lisp` is W9's.
+- `--disable-debugger` stays: an init file that breaks exits. Swank's
+  threads bind a debugger hook of their own, so a request's break still
+  reaches the editor.
+
+Test: `swank_starts_from_the_copy_compiled_in` — written out to a fresh
+directory, started twice; Swank's version and `with-main-thread` on the
+main thread answer both times, and the second start is under 1.5 s.
+
 ## Stages
 
 Each leaves the suite green; what needs SBCL skips without it. The
@@ -250,8 +343,8 @@ against Swank.**
 | | what | exit criterion |
 |---|---|---|
 | **W0** ✔ | Measure Swank (above). | this document |
-| **W1** | **The client.** `swank.rs`: frames; the reader of printed data into `Val`; a reader thread; `%swank-rex` (async, by id) and `%swank-ask` (waits for its own answer, with a timeout); events queued for the poll; pong at once; `:write-done` on drain; `%swank-interrupt`. Start by `swank-loader` from a directory. | the probe's cases as Rust tests against a real SBCL: connection-info, a send with output, values, an error to `:debug` and out by abort, a restart at a stale level ignored, `(read-line)`, an interrupt of `(loop)`, a flood of output interrupted, two clients on one image. The reader: every message W0 recorded reads back, and random nested data round-trips. |
-| **W2** | **Where Swank comes from** (D1). The pinned copy in the tree, compiled in for a binary whose tree is gone and written out once to `~/.cache/edit/swank-2.32/`, compiled files beside it; `extras.lisp` cut from `serve.lisp`. | `sbcl-start` listens with no Quicklisp and no network, from a binary run outside the tree; second start under 0.5 s; `every_shell_file_is_compiled_in`'s like for the Lisp files |
+| **W1** ✔ | **The client.** `swank.rs`: frames; the reader of printed data into `Val`; a reader thread; `%swank-rex` (async, by id) and `%swank-ask` (waits for its own answer, with a timeout); events queued for the poll; pong at once; `:write-done` on drain; `%swank-interrupt`. Start by `swank-loader` from a directory. | the probe's cases as Rust tests against a real SBCL: connection-info, a send with output, values, an error to `:debug` and out by abort, a restart at a stale level ignored, `(read-line)`, an interrupt of `(loop)`, a flood of output interrupted, two clients on one image. The reader: every message W0 recorded reads back, and random nested data round-trips. |
+| **W2** ✔ | **Where Swank comes from** (D1). The pinned copy in the tree, compiled in for a binary whose tree is gone and written out once to `~/.cache/edit/swank-2.32/`, compiled files beside it; `extras.lisp` cut from `serve.lisp`. | `sbcl-start` listens with no Quicklisp and no network, from a binary run outside the tree; second start under 0.5 s; `every_shell_file_is_compiled_in`'s like for the Lisp files |
 | **W3** | **What a Lisp buffer has today, over Swank.** `swank-backend`: sends (D2), the REPL's line and prompt, packages, completion, describe, the hint (`autodoc`, its marked argument shown as the hint marks one), the compiler's notes as marks (L6, now at the subform), `M-.`, the read check and the suggester's hints through `extras`, the main thread. The break as L7 has it: listed restarts, single keys, a value asked for at its own prompt, `C-h e` with calls and locals. A switch, `*sbcl-server*`, keeps `serve.lisp` selectable until W9. | `sbcl_tests` and the harness pass with Swank, 25 drawn runs in a row, changed only where the words are Swank's (its restart list has `RETRY` and `*ABORT`; a send given up answers `(:abort "#<UNBOUND-VARIABLE …>")`, the condition printed, where `serve.lisp` gave a message). And one thing new: TAB completes while a `(sleep 30)` send runs. |
 | **W4** | **The debugger past L7.** In the error pane: a call opens to its locals on demand; RET on a call goes to its source (a file, or the buffer it was sent from); evaluate in a call; restart a call; return a value from a call; a local to the inspector (after W6: until then, its printed value). | each against a function compiled `(debug 3)` and sent from a buffer: the pane's line for `(fr 21)` jumps to `(car y)`; `(+ x y)` there is 63; restart-frame breaks again at the same place; return-from-frame finishes the send |
 | **W5** | **Finding things.** `M-.` through `find-definitions-for-emacs` first, the project's own index (L5) after it, a `(:buffer …)` place found again by its snippet when lines have moved. Who-calls, who-references, who-binds, who-sets, who-macroexpands, who-specializes into 10-xref's list. | `M-.` on a name sent with C-M-x and never saved finds it; who-calls on a leaf lists the call site and RET goes to the call, not the `defun` |
