@@ -40,8 +40,8 @@
   "The debugger's page for D, a break's record."
   (let ((out (open-output-string)))
     (define (emit . parts) (for-each (lambda (p) (display p out)) parts))
-    (emit "# " (swank-fold (dbg-ref d 2)) "\n\n")
-    (unless (string=? (dbg-ref d 3) "") (emit "_" (dbg-ref d 3) "_\n\n"))
+    (emit "# " (md-escape (swank-fold (dbg-ref d 2))) "\n\n")
+    (unless (string=? (dbg-ref d 3) "") (emit "_" (md-escape (dbg-ref d 3)) "_\n\n"))
     (emit "Break " (number->string (dbg-level d)) ", live. On a call: RET or `v` its source, `t` its locals, "
           "`e` evaluate in it, `r` restart it, `R` return a value from it; `n` `p` move. "
           "A digit takes a restart, `a` aborts, `q` leaves the page.\n")
@@ -49,7 +49,7 @@
     (let loop ((rs (dbg-ref d 4)) (n 0))
       (match rs
         (((name text) . rest)
-          (emit "- [" n " · [" name "] " text "](dbg:restart:" n ")\n")
+          (emit "- [" n " · \\[" (md-escape name) "\\] " (md-escape text) "](dbg:restart:" n ")\n")
           (unless (string=? name "*ABORT") (loop rest (+ n 1))))
         (_ #f)))
     (emit "\n## Calls\n")
@@ -57,7 +57,7 @@
       (lambda (c)
         (match c
           ((i text)
-            (emit "\n### [" i " · " text "](dbg:call:" i ")"
+            (emit "\n### [" i " · " (md-escape text) "](dbg:call:" i ")"
                   (if (eqv? i (dbg-current d)) "  ◂" "") "\n\n")
             (let ((locals (hash-table-ref/default (dbg-opened d) i #f)))
               (cond ((not locals) #f)
@@ -236,18 +236,39 @@
           ((and at (equal? (car at) "call")) (debugger-call d (cadr at)))
           (else (dbg-current d)))))
 
+(define (debugger-cursor-to-call i)
+  ; The cursor onto call I's link on the page; #t when it is there.
+  (let* ((eid (editor-pane-id))
+         (mark (string-append (number->string i) " · "))
+         (lines (string-split (%editor-text eid) "\n")))
+    (let loop ((ls lines) (n 0))
+      (cond ((null? ls) #f)
+            ((and (string-contains (car ls) mark)
+                  (begin (%editor-goto-line eid n)
+                         (let ((at (debugger-link-at-point))) (and at (equal? at (list "call" i))))))
+              #t)
+            (else (loop (cdr ls) (+ n 1)))))))
+
 (define (debugger-move dir)
-  ; To the next (1) or previous (-1) call: the cursor moves line by line
-  ; until it is on a call's link.
-  (let ((eid (editor-pane-id)))
-    (let loop ((n 0))
-      (when (< n 400)
-        (%editor-act eid (if (> dir 0) "down" "up"))
-        (%editor-act eid "home")
-        (let ((at (debugger-link-at-point)))
-          (if (and at (equal? (car at) "call"))
-              (let ((d (debugger-live))) (when d (debugger-call d (cadr at)) (echo (debugger-call-text d (cadr at)))))
-              (loop (+ n 1))))))))
+  ; To the next (1) or previous (-1) call, by the break's list of calls:
+  ; the cursor goes to that call's link. Off a call, the current one first.
+  ; (It walked the cursor line by line, and stuck on a paragraph wrapped
+  ; over two rows: down kept to the row, home went back to its start.)
+  (let ((d (debugger-live)))
+    (when d
+      (let* ((calls (map car (dbg-calls d)))
+             (at (debugger-link-at-point))
+             (on (and at (equal? (car at) "call") (cadr at)))
+             (k (let find ((cs calls) (k 0))
+                  (cond ((null? cs) #f) ((eqv? (car cs) (or on (dbg-current d))) k) (else (find (cdr cs) (+ k 1))))))
+             (to (cond ((null? calls) #f)
+                       ((not k) (car calls))
+                       ((not on) (list-ref calls k))
+                       (else (list-ref calls (max 0 (min (- (length calls) 1) (+ k dir))))))))
+        (when to
+          (debugger-call d to)
+          (debugger-cursor-to-call to)
+          (echo (debugger-call-text d to)))))))
 
 ; More keys on a call, ("key" . (lambda (call) …)): the inspector's `i`.
 (define *debugger-extra-keys* '())

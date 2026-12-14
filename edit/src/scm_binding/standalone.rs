@@ -1664,6 +1664,57 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         assert!(md.contains("\\n## Mouse\\n\\n- `S-drag` — add to the selection\\n"), "{md}");
     }
 
+    /// M-x view-swank-keybindings (k2, 2026-12-14): every key it lists is
+    /// bound in the standalone, and every command it names is defined, so
+    /// the page cannot quietly go stale as keys move.
+    #[test]
+    fn the_swank_keys_page_lists_only_what_is_there() {
+        app::resize(800, 600, 1.0);
+        let mut s = Session::boot(None, &[]).expect("boot");
+        let md = s.eval_to_string("(swank-keybindings-markdown)").unwrap();
+        assert!(!md.contains("not bound here"), "a listed key is not bound: {md}");
+        for heading in ["Sending code", "The debugger", "The inspector", "Finding", "Documentation and tools"] {
+            assert!(md.contains(&format!("## {heading}")), "{heading}: {md}");
+        }
+        assert!(md.contains("- `C-c I` — **lisp-inspect**"), "S-i shown as I: {md}");
+        assert!(md.contains("- `C-c RET` — **lisp-macroexpand**"), "return shown as RET: {md}");
+        assert!(md.contains("- `M-x sbcl-connect` —"), "{md}");
+        let names = s
+            .eval_to_string(
+                "(append-map (lambda (sec) (filter-map (lambda (row) (and (car row) (cadr row))) (caddr sec))) *swank-key-sections*)",
+            )
+            .unwrap();
+        let names: Vec<&str> = names.trim_matches(|c| c == '(' || c == ')').split('"').filter(|n| !n.trim().is_empty()).collect();
+        assert!(names.len() > 30, "{names:?}");
+        for n in names {
+            assert_eq!(s.eval_to_string(&format!("(procedure? {n})")).unwrap(), "#t", "{n} is not a command");
+        }
+        s.call("(view-swank-keybindings)");
+        assert_eq!(s.eval_to_string("(buffer-name (%editor-active-buffer (editor-pane-id)))").unwrap(), "\"*swank-keys*\"");
+    }
+
+    /// The debugger's page shows a condition's text as it is: "The variable
+    /// *SQUARE* is unbound." was set as "The variable SQUARE is unbound." in
+    /// italic, CommonMark taking the stars for emphasis (seen filming the
+    /// Swank demo, 2026-12-14). A made-up break: no SBCL needed.
+    #[test]
+    fn the_debugger_page_shows_stars_and_brackets_as_text() {
+        app::resize(800, 600, 1.0);
+        let mut s = Session::boot(None, &[]).expect("boot");
+        s.call(
+            r#"(define d (vector "1" 1 "The variable *SQUARE* is unbound." "[Condition of type UNBOUND-VARIABLE]"
+                                 '(("CONTINUE" "Retry using *SQUARE*.") ("*ABORT" "Return to top level."))
+                                 '((0 "(F *X* [1])")) (make-hash-table eqv?) 0))"#,
+        );
+        let md = s.eval_to_string("(debugger-markdown d)").unwrap();
+        assert!(md.contains(r"# The variable \\*SQUARE\\* is unbound."), "{md}");
+        assert!(md.contains(r"_\\[Condition of type UNBOUND\\_VARIABLE\\]_") || md.contains(r"_\\[Condition of type UNBOUND-VARIABLE\\]_"), "{md}");
+        assert!(md.contains(r"- [0 · \\[CONTINUE\\] Retry using \\*SQUARE\\*.](dbg:restart:0)"), "{md}");
+        assert!(md.contains(r"- [1 · \\[\\*ABORT\\] Return to top level.](dbg:restart:1)"), "{md}");
+        assert!(md.contains(r"### [0 · (F \\*X\\* \\[1\\])](dbg:call:0)"), "{md}");
+        assert_eq!(s.eval_to_string(r#"(md-escape "a*b_c`d")"#).unwrap(), r#""a\\*b\\_c\\`d""#);
+    }
+
     /// Where a send goes: a Scheme FILE to the editor's image, as the
     /// scratch and the editor's own files do -- until M-x scm-start runs a
     /// scm of its own (Kevin, 2026-11-23); with scm on the PATH, the file's

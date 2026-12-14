@@ -2635,11 +2635,30 @@ pub fn act(id: u32, kind: &str, arg: Option<&str>, x: f64, y: f64) -> Option<Str
     }
     let (image, md) = with_view(id, |pane| (pane.doc().image.is_some(), pane.doc().md.is_some()));
     let view_only = image || md;
+    // A page's cursor moves by the keys too: the debugger's n and p walk its
+    // calls, and RET on an inspector's part is reached with the arrows, as
+    // in Emacs's read-only buffers (2026-12-14: they were refused, so n and
+    // p did nothing and a part could only be clicked).
     if image
         || (md
             && !matches!(
                 kind,
-                "click" | "double-click" | "triple-click" | "drag" | "copy" | "escape"
+                "click"
+                    | "double-click"
+                    | "triple-click"
+                    | "drag"
+                    | "copy"
+                    | "escape"
+                    | "left"
+                    | "right"
+                    | "up"
+                    | "down"
+                    | "home"
+                    | "end"
+                    | "page-up"
+                    | "page-down"
+                    | "buffer-start"
+                    | "buffer-end"
             ))
     {
         return None;

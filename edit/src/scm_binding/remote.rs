@@ -2346,6 +2346,59 @@ mod sbcl_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The debugger's `i`: a local inspected from the page, read in the
+    /// call's package. The page is no Lisp buffer, so read in the buffer's
+    /// package `y` was CL-USER::Y and the inspector said "it raised" (found
+    /// filming the Swank demo, 2026-12-14).
+    #[test]
+    fn i_on_the_debugger_inspects_a_local_of_a_call_in_its_own_package() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-debugger-inspect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dbgi.lisp");
+        std::fs::write(
+            &file,
+            "(defpackage :dbgi (:use :cl))\n(in-package :dbgi)\n(defun fr (x) (declare (optimize (debug 3))) (let ((y (list x x))) (+ 1 y)))\n(defun outer (n) (declare (optimize (debug 3))) (* 2 (fr n)))\n(outer 21)\n",
+        )
+        .unwrap();
+        s.call(&format!("(open-path \"{}\")", file.to_string_lossy().replace('\\', "/")));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f) (eval-buffer)");
+        assert!(s.settle(30.0), "the call breaks");
+        assert_eq!(s.eval_to_string("(if (debugger-live) 1 0)").unwrap(), "1", "{:?}", transcript());
+        let fr = s.eval_to_string("(car (find (lambda (c) (string-prefix? \"(DBGI::FR \" (cadr c))) (dbg-calls *swank-dbg*)))").unwrap();
+        assert!(fr.parse::<u32>().is_ok(), "(FR 21) is one of the calls: {fr}");
+        s.call("(view-debugger)");
+        // n and p walk the page's calls, the cursor onto each one's link.
+        // (They walked the cursor line by line and stuck on the page's
+        // paragraph, wrapped over two rows: found filming, 2026-12-14.)
+        s.call("(focus-scene-editor)");
+        let calls = s.eval_to_string("(map car (dbg-calls *swank-dbg*))").unwrap();
+        let calls: Vec<String> = calls.trim_matches(|c| c == '(' || c == ')').split_whitespace().map(String::from).collect();
+        assert!(calls.len() >= 2, "more than one call: {calls:?}");
+        let current = |s: &mut super::super::standalone::Session| s.eval_to_string("(debugger-current-call)").unwrap();
+        let link = |s: &mut super::super::standalone::Session| s.eval_to_string("(debugger-link-at-point)").unwrap();
+        s.text("n");
+        assert_eq!((current(&mut s), link(&mut s)), (calls[0].clone(), format!("(\"call\" {})", calls[0])), "n, off a call: the current one");
+        s.text("n");
+        assert_eq!((current(&mut s), link(&mut s)), (calls[1].clone(), format!("(\"call\" {})", calls[1])), "n: the next");
+        s.text("p");
+        assert_eq!(current(&mut s), calls[0], "p: back");
+        assert_eq!(fr, calls[0], "(FR 21) is the innermost of the user's calls");
+        assert_eq!(s.eval_to_string(&format!("(if (inspect-in-call {fr} \"y\") 1 0)")).unwrap(), "1", "inspected");
+        assert_eq!(s.eval_to_string("(if (inspector-showing?) 1 0)").unwrap(), "1");
+        let p = s.eval_to_string("(inspector-markdown)").unwrap();
+        assert!(p.contains("21") && p.contains("CONS"), "Y, the list (21 21): {p}");
+        s.call("(swank-command! (sbcl-conn) \"(swank:throw-to-toplevel)\" 0)");
+        assert!(s.settle(30.0), "the break left");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// D2 and SLIME's sends (swank-plan W3): C-M-x compiles a def-form as
     /// SLIME's C-c C-c does -- so Swank knows the file it came from -- and
     /// evaluates anything else; C-c C-c compiles; the compiler's notes mark

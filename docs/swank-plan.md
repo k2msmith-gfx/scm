@@ -597,6 +597,33 @@ fails to compile** (a full warning: `(car (/ n 2))`), where SLIME asks
 whether to load it anyway. Left as it is; the warnings are marked at their
 forms.
 
+## After W9: the keys page and the demo film (2026-12-14)
+
+- **`M-x view-swank-keybindings`** (`34-lisp-tools.scm`): every Swank
+  function and its key on one markdown page, by what it is for -- starting
+  and connecting, sending, the REPL, the debugger, the inspector, finding,
+  the tools, the threads page. The keymap's keys are looked up as the page
+  is made, and one a host does not bind says so;
+  `the_swank_keys_page_lists_only_what_is_there` fails if a listed key is
+  unbound or a named command is not defined.
+- **The demo film**, `edit/tools/film_swank.py OUT.mp4`: a new Lisp file
+  typed, sent every way, broken into the debugger, inspected, and the small
+  tools, each key in the caption. Filming it found four bugs, all fixed
+  with tests:
+  - the debugger's **`n`/`p` did nothing**: a markdown page refused every
+    key motion, and the walk they did (down, home, until a call's link)
+    stuck on the page's paragraph wrapped over two rows. A page's cursor
+    now moves by the arrows (`editorpane::act`), and `n`/`p` go by the
+    break's list of calls straight to the call's link;
+  - the debugger's **`i` read its expression in CL-USER**, the page being
+    no Lisp buffer, so a local of a call in another package was "it
+    raised": it reads in the call's package now, as `e` does;
+  - the debugger's page set a condition's **`*SQUARE*` in italic** as
+    SQUARE: its text is escaped now (`md-escape`, `12-error-pane.scm`);
+  - and a film's `C-h e` typed at the REPL during a break is the REPL's `e`
+    (its own break key): the film goes to the file first. Not a bug, but
+    worth knowing.
+
 ## Stages
 
 Each leaves the suite green; what needs SBCL skips without it. The

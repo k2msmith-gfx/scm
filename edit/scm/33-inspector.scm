@@ -80,10 +80,11 @@
       #t)
     (_ #f)))
 
-(define (inspector-ask form (thread #f))
-  ; FORM's answer from Swank's inspector, or #f.
+(define (inspector-ask form (thread #f) (package #f))
+  ; FORM's answer from Swank's inspector, or #f. FORM's strings are read in
+  ; PACKAGE, else the buffer's.
   (guard (e (#t #f))
-    (match (%swank-ask (sbcl-conn) form (lisp-buffer-package) *swank-ask-secs* (or thread "t"))
+    (match (%swank-ask (sbcl-conn) form (or package (lisp-buffer-package)) *swank-ask-secs* (or thread "t"))
       ((:ok v) v)
       (_ #f))))
 
@@ -98,11 +99,15 @@
            (begin (echo "could not inspect " src) #f))))
 
 (define (inspect-in-call i src)
-  "Inspect SRC's value evaluated in the debugger's call I -- a local's name."
+  "Inspect SRC's value evaluated in the debugger's call I -- a local's name,
+  read in the call's package, as e reads it (the page itself is no Lisp
+  buffer: in CL-USER, A would not be the call's A)."
   (let ((d (debugger-live)))
     (and d (inspector-ready?)
          (or (inspector-show! (inspector-ask (string-append "(swank:inspect-in-frame " (lisp-string src) " " (number->string i) ")")
-                                             (dbg-thread d)))
+                                             (dbg-thread d)
+                                             (let ((p (debugger-ask d (string-append "(swank:frame-package-name " (number->string i) ")"))))
+                                               (and (string? p) p))))
              (begin (echo "could not inspect " src " in that call") #f)))))
 
 (define (inspector-part n)

@@ -230,3 +230,145 @@
                 (list "C-c C-d a" lisp-apropos "lisp-apropos")
                 (list "C-c C-d f" lisp-describe-full "lisp-describe-full")
                 (list "C-c C-t" lisp-toggle-trace "lisp-toggle-trace")))
+
+; ── The keys, on one page ─────────────────────────────────────────────────
+; Every Swank function and its key, by what it is for (k2, 2026-12-14:
+; "a special markdown help ... that shows all the swank functions and their
+; keys"). The keymap's keys are looked up live: one this host does not bind
+; (the modeler has its own C-c C-z) says so. The page keys -- the
+; debugger's, the inspector's, the REPL's at a break -- are handlers, not
+; bindings, and are listed as they are.
+
+(define *swank-key-sections*
+  ; (heading note rows), each row (binding command what): a binding is
+  ; checked against the keymap; "M-x" is a command by its name; #f is a
+  ; page's key, NAME then the key itself.
+  '(("Starting and connecting" "M-x and the name. The first send from a Lisp buffer starts SBCL too."
+     (("M-x" "sbcl-start" "start SBCL, with Swank and edit's library loaded")
+      ("M-x" "sbcl-connect" "attach to a Swank some other program started: HOST:PORT")
+      ("M-x" "remote-stop" "stop the SBCL edit started, or detach from one it attached to (left running)")
+      ("M-x" "sbcl-restart" "a fresh SBCL: everything sent is gone")
+      ("M-x" "remote-interrupt" "stop the send that is running: a break, in the debugger")
+      ("M-x" "lisp-load-system" "asdf:load-system, the project's .asd offered")
+      ("M-x" "lisp-threads" "the image's threads, each with a [kill]")))
+    ("Sending code" "From a Lisp buffer; the answer is in the REPL and the echo area, the compiler's warnings underlined at their forms."
+     (("C-M-x" "eval-defun" "the top-level form at the cursor: a definition is compiled, anything else evaluated")
+      ("C-c C-c" "lisp-compile-defun" "compile the top-level form at the cursor")
+      ("C-x C-e" "eval-last-sexp" "evaluate the expression before the cursor")
+      ("C-u C-x C-e" "lisp-eval-and-insert" "... and insert its value in the buffer")
+      ("C-c C-r" "eval-region" "evaluate the region")
+      ("C-c M-c" "lisp-compile-region" "compile the region")
+      ("C-c C-b" "eval-buffer" "evaluate the whole buffer, unsaved edits included")
+      ("C-c C-k" "lisp-compile-and-load-buffer" "compile the file and load it (who-calls needs compiled code)")
+      ("C-c M-k" "lisp-compile-file-only" "compile the file without loading it")
+      ("C-c C-l" "eval-file" "load a file")
+      ("C-c C-p" "lisp-pprint-eval" "evaluate, the value pretty-printed in a page")
+      ("C-c S-;" "lisp-eval-expression" "evaluate an expression typed in the minibuffer")
+      ("C-c S-e" "lisp-edit-value" "edit a variable's value in the minibuffer and set it")
+      ("C-c C-u" "lisp-undefine-function" "fmakunbound the function at the cursor")))
+    ("The REPL" "SBCL's own REPL, in the REPL pane."
+     (("C-c C-z" "repl" "to the REPL; C-x o back to the file")
+      (#f "TAB" "complete from the image, in a file or at the prompt")
+      (#f "0-9" "at a break, on an empty prompt: take that restart")
+      (#f "a / q" "at a break: abort the innermost send / give every send up")
+      (#f "c / r" "at a break: CONTINUE / RETRY, when the break has them")
+      (#f "e" "at a break: the calls and their locals")))
+    ("The debugger" "A send that breaks lists its restarts in the REPL; the debugger is the break as a page."
+     (("C-h e" "view-debugger" "the innermost break as a page: restarts and calls, each a link")
+      (#f "n / p" "next / previous call")
+      (#f "RET, v" "go to the call's source, at the subform")
+      (#f "t" "show or hide the call's locals")
+      (#f "e" "evaluate an expression in the call, its locals in scope")
+      (#f "i" "inspect an expression in the call")
+      (#f "r" "restart the call")
+      (#f "R" "return a value from the call; the send goes on with it")
+      (#f "0-9" "take that restart (a click on one does too)")
+      (#f "a" "abort this break")
+      (#f "q" "leave the page")))
+    ("The inspector" "An object as a page whose parts are links."
+     (("C-c S-i" "lisp-inspect" "inspect a value; the expression before the cursor is offered")
+      (#f "RET, click" "inspect a part, or do an action ([set value], [remove])")
+      (#f "l / r" "back / forward")
+      (#f "g" "inspect the object again")
+      (#f "m" "more of a long object, 500 parts at a time")
+      (#f "*" "the part under the cursor to the REPL, as *")
+      (#f "q" "leave the page")))
+    ("Finding" "SBCL is asked first, so a definition sent and never saved is found."
+     (("M-." "find-definition-at-point" "go to the definition of the name at the cursor")
+      ("M-," "go-back-from-definition" "back to where M-. was pressed")
+      ("C-M-." "find-definition" "go to a definition, the name typed")
+      ("M-S-/" "find-references-at-point" "every use of the name at the cursor in the project")
+      ("C-c C-w c" "lisp-who-calls" "who calls the function (compiled code only: C-c C-k, C-c C-c, C-M-x)")
+      ("C-c C-w w" "lisp-calls-who" "what the function calls")
+      ("C-c C-w r" "lisp-who-references" "who references the variable")
+      ("C-c C-w b" "lisp-who-binds" "who binds it")
+      ("C-c C-w s" "lisp-who-sets" "who sets it")
+      ("C-c C-w m" "lisp-who-macroexpands" "who uses the macro")
+      ("C-c C-w a" "lisp-who-specializes" "the methods specialized on the class")))
+    ("Documentation and tools" ""
+     (("C-c C-d d" "editor-describe" "the name's signature and docstring")
+      ("C-c C-d f" "lisp-describe-full" "SBCL's own describe, everything it says")
+      ("C-c C-d a" "lisp-apropos" "the names containing a string, with their docs")
+      ("C-c return" "lisp-macroexpand" "expand the macro form at the cursor once")
+      ("C-c M-m" "lisp-macroexpand-all" "expand it fully")
+      ("C-c M-d" "lisp-disassemble" "disassemble the function at the cursor")
+      ("C-c C-t" "lisp-toggle-trace" "trace the function, or untrace it: its calls are said in the REPL")))
+    ("The threads page" "M-x lisp-threads."
+     ((#f "RET, click" "kill the thread")
+      (#f "g" "list them again")
+      (#f "q" "leave the page")))))
+
+(define (swank-key-shown key)
+  ; A binding as a person reads it: "C-c S-i" as C-c I, "return" as RET.
+  (let loop ((ks (map (lambda (k)
+           (cond ((equal? k "return") "RET")
+                 ((equal? k "S-;") ":")
+                 ((equal? k "M-S-/") "M-?")
+                 ((and (= (string-length k) 3) (string-prefix? "S-" k)) (string (char-upcase (string-ref k 2))))
+                 (else k)))
+                       (string-split key " ")))
+             (out ""))
+    (cond ((null? ks) out)
+          ((equal? out "") (loop (cdr ks) (car ks)))
+          (else (loop (cdr ks) (string-append out " " (car ks)))))))
+
+(define (swank-keys-bound)
+  ; Every key the keymap and the panes' keymaps bind.
+  (append (map car (keys-into *keymap* ""))
+          (append-map (lambda (id) (map car (keys-into (hash-table-ref *pane-keymaps* id) "")))
+                      (hash-table-keys *pane-keymaps*))))
+
+(define (swank-keybindings-markdown)
+  "Every Swank function and its key, by what it is for, as markdown."
+  (let ((out (open-output-string))
+        (bound (swank-keys-bound)))
+    (display "# SBCL over Swank: the keys\n\n" out)
+    (display "What edit does with an SBCL, SLIME's way (`docs/swank-plan.md`). The keymap's keys are looked up as the page is made; C-h k and a key says more of one.\n" out)
+    (for-each
+      (lambda (section)
+        (match section
+          ((heading note rows)
+            (display (string-append "\n## " heading "\n\n") out)
+            (unless (equal? note "") (display (string-append note "\n\n") out))
+            (for-each
+              (lambda (row)
+                (match row
+                  ((binding name what)
+                    (display
+                      (cond ((equal? binding "M-x") (string-append "- `M-x " name "` — " what "\n"))
+                            ((not binding) (string-append "- `" name "` — " what "\n"))
+                            ((member binding bound)
+                              (string-append "- `" (swank-key-shown binding) "` — **" name "** — " what "\n"))
+                            (else
+                              (string-append "- `" (swank-key-shown binding) "` — **" name "** — " what " *(not bound here: M-x " name ")*\n")))
+                      out))))
+              rows))))
+      *swank-key-sections*)
+    (get-output-string out)))
+
+(define (view-swank-keybindings)
+  "Every Swank function and its key, on one page: sending, the REPL, the
+  debugger, the inspector, finding, the tools. Opens in the reading view,
+  C-c C-v flips to source."
+  (show-markdown-doc "*swank-keys*" (swank-keybindings-markdown))
+  (echo "Swank's keys -- q leaves, C-h b has every key"))

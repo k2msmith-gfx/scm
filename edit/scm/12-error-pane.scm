@@ -46,6 +46,17 @@
                          (if (any (lambda (f) (pair? (caddr f))) frames) ", with their locals" ""))
           :dim)))))
 
+(define (md-escape s)
+  ; S as plain markdown text: what CommonMark would read as markup is
+  ; backslashed, so a condition about *SQUARE* is not set in italic.
+  (let ((out (open-output-string)))
+    (for-each (lambda (c)
+                (when (memv c '(#\\ #\* #\_ #\` #\[ #\] #\< #\> #\# #\| #\~))
+                  (write-char #\\ out))
+                (write-char c out))
+              (string->list s))
+    (get-output-string out)))
+
 (define (md-code s)
   ; S as inline code — fenced wider when it holds a backtick itself.
   (if (string-contains s "`") (string-append "`` " s " ``") (string-append "`" s "`")))
