@@ -1226,11 +1226,7 @@ mod sbcl_tests {
         let (src, fasl) = (root.join("src"), root.join("fasl"));
         write_copy(&src).unwrap();
         let serve = concat!(env!("CARGO_MANIFEST_DIR"), "/sbcl/serve.lisp");
-        let before = vec![
-            "(push :edit-serve-compile-only *features*)".to_string(),
-            format!("(load {})", lisp_string(serve)),
-            "(setf *features* (remove :edit-serve-compile-only *features*))".to_string(),
-        ];
+        let before = vec![format!("(load {})", lisp_string(serve))];
         let after = vec!["(edit-serve::run-main-thread-jobs)".to_string()];
         let args = sbcl_args(&src.to_string_lossy(), &fasl.to_string_lossy(), false, &["swank-repl", "swank-arglists"], &before, &after);
         let mut times = Vec::new();

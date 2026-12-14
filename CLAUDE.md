@@ -37,6 +37,13 @@ not to reopen.
   ray's modeler, which takes the crate from this repo by git. Built in
   ray, moved here 2026-11-14 with its history. Its plan's "as built"
   sections and "Still open" list are where to start.
+- **`docs/swank-plan.md`** — **SBCL in `edit`, over Swank** (SLIME's
+  server, a pinned v2.32 copy in `edit/sbcl/swank/`): the client
+  (`edit/src/scm_binding/swank.rs`), the sends, the debugger, M-. and
+  who-calls, the inspector, SLIME's small tools and attaching to a running
+  image (`M-x sbcl-connect`), W0–W9, all built. `edit/sbcl/serve.lisp` is
+  edit's library inside the image; its own protocol is gone (W9), so
+  `docs/sbcl-plan.md` is history where it says so.
 - **`docs/agent.md`** — **the agent pane in `edit`: its manual.** Claude
   Code in a column (`M-a`), on the subscription login: what it sees, its
   tools, permission, the code blocks, every slash command and hook.

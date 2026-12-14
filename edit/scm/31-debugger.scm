@@ -24,7 +24,7 @@
 
 (define (debugger-live)
   ; The innermost break's record (30-swank), or #f.
-  (and (swank-server?) (sbcl-running?) *swank-dbg*))
+  (and (sbcl-running?) *swank-dbg*))
 
 (define (dbg-ref d i) (vector-ref d i))
 (define (dbg-thread d) (dbg-ref d 0))

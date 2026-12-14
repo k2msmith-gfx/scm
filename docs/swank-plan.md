@@ -1,8 +1,12 @@
 # Swank in `edit` — plan, 2026-12-13
 
-**IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger), W5 (finding things), W6 (the inspector), W7 (the small ones) and W8 (attaching) are built; W9 is not. Kevin took D1–D3 as
-recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
+**DONE (2026-12-13).** Every stage is built: W0 (the measurements), W1
+(the client), W2 (where Swank comes from), W3 (SBCL over Swank: parity, D2,
+the sends), W4 (the debugger), W5 (finding things), W6 (the inspector), W7
+(the small ones), W8 (attaching) and W9 (serve.lisp's own wire taken out).
+SBCL runs over Swank only. Kevin took D1–D3 as recommended (2026-12-13) and
+kept `C-c C-b` as eval-buffer (below). Not tried yet: attaching to a real
+cl-ray (W8's exit names one), and k2's own use.
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
 edit. it's difficult to beat what slime/sly does already. What is the best
@@ -550,6 +554,48 @@ defined completes, a defun sent from a buffer is called by a second client
 connected at the same time (Emacs's place), `on-main-thread` refuses, and
 after detaching the image runs and answers. Not tried against a real
 cl-ray: the plan's exit names one, and k2's own use is that check.
+
+## W9 as built (2026-12-13)
+
+**serve.lisp is a library now**, 1,233 lines to 711: its wire (a reader of
+its own, the request loop, the listener), its break loop (the numbered
+restarts, `:abort`, `:top`, a value read for a restart) and the old
+protocol's `in`, `answer`, `framing` and `definitions-in` are gone, with
+`sb-bsd-sockets`. What stays is what edit asks of it over Swank: `send`,
+completion, describe, the argument hints, the read check, body macros and
+the main thread's jobs. It compiles with no warnings; the 15 style
+warnings it had were the break loop's forward references.
+
+**The switch is gone** (`*sbcl-server*`, `swank-server?`, 21 uses): each
+place keeps its Swank half. With it go `sbcl-idle?` (a question runs on a
+worker of its own, so the suggester's hints are asked while a send runs),
+the SBCL branch of `lisp-ask` and of the read check, and M-.'s `loaded`
+sites (Swank's `find-definitions-for-emacs` answers them).
+
+**remote.rs** loses `extra_keys` and its reader: the keys only serve.lisp
+sent (`:level`, `:restarts`, `:locals`, `:asking`, `:package`,
+`:warnings`, `:warning-at`), and so the answer's raw text, which the
+inbox carried beside each `Response` for them. Its three tests of the old
+wire go: `sbcl_answers_the_protocol` became
+`serve_answers_values_and_completion_over_swank` (values as edit prints
+them, completion of a name sent and of SBCL's own; warnings and describe
+were already tested over Swank); `a_send_reaches_the_main_thread` is the
+same checks over Swank; `an_interrupt_stops_sbcl_and_it_stays_up` is
+`a_lisp_error_is_a_break`'s interrupted runaway.
+
+**The harness draws W4–W7**: `the_slime_tools_by_their_keys` loads a file
+with C-c C-k and, in an order the seed draws, takes a break to the
+debugger's page and `v` to the call's source; who-calls to the call and
+M-, back; inspects a list, a part of it, `l` and `r`; expands a macro with
+C-c RET; and traces a function, sees its call in the REPL and untraces it.
+
+Found by the harness: **who-calls finds nothing of evaluated code.** SBCL
+keeps who calls what only for compiled code, so after C-c C-b (an
+evaluation, as SLIME's eval-buffer is) the list is empty; it says so now,
+and names the keys that compile. And **C-c C-k does not load a file that
+fails to compile** (a full warning: `(car (/ n 2))`), where SLIME asks
+whether to load it anyway. Left as it is; the warnings are marked at their
+forms.
 
 ## Stages
 

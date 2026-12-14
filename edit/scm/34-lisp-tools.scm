@@ -16,8 +16,7 @@
 
 (define (swank-say form k (what "this"))
   ; FORM asked of Swank in the buffer's package; (K value) with its answer.
-  (cond ((not (swank-server?)) (echo what " needs SBCL over Swank"))
-        ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
+  (cond ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
         (else (k (swank-ask (sbcl-conn) form (lisp-buffer-package))))))
 
 (define (show-lisp-page name title text)
@@ -200,8 +199,7 @@
   break, as a send's is. After it, its body macros indent as bodies."
   (if (not name)
       (read-minibuffer "Load system: " lisp-load-system #f (project-asd))
-      (cond ((not (swank-server?)) (echo "loading a system needs SBCL over Swank"))
-            ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
+      (cond ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
             (else
               (*transcript-append* (string-append ";; load-system: " name) :accent)
               (swank-eval-async (sbcl-conn) (string-append "(asdf:load-system " (lisp-string name) ")")
@@ -219,7 +217,7 @@
 (define (lisp-after-send! run r)
   ; After a send RUN answered R: what it defined that the indenter should
   ; know.
-  (when (and (swank-server?) (eq? (%alist-ref r :status #f) 'ok)
+  (when (and (eq? (%alist-ref r :status #f) 'ok)
              (string-contains (string-downcase run) "defmacro"))
     (lisp-learn-body-macros! (string-append "(edit-serve::body-macros " (lisp-string (lisp-buffer-package)) " " (lisp-string run) ")"))))
 

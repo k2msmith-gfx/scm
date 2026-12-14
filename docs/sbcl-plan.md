@@ -1,5 +1,13 @@
 # Common Lisp in `edit`, through SBCL — plan, 2026-11-17
 
+> **Superseded in part (2026-12-13, [swank-plan.md](swank-plan.md) W9).**
+> SBCL now runs over Swank, SLIME's server. L1's protocol server and L7's
+> break loop are gone from `serve.lisp`, which is a library Swank's
+> requests call: the sends, completion, describe, the hints, the read
+> check (L4) and the compiler's warnings (L6) below still hold as
+> described, served through Swank; L5's M-. asks Swank first. The
+> debugger is swank-plan's W4, not L7.
+
 **DONE (2026-11-17).** Every stage — L0 (the measurements), L1 (the
 server), L2 (the language), L3 (the shell), L7 (the debugger), L4 (the read
 marks), L5 (`M-.`) and L6 (the compiler's warnings) — is built and below. A
@@ -165,6 +173,8 @@ the shell about 200; tests and this document's "as built" sections beside
 them.
 
 ## L1 as built (2026-11-17)
+
+*Gone in swank-plan W9: the server below was replaced by Swank.*
 
 `edit/sbcl/serve.lisp`, 460 lines, loaded as
 
@@ -432,6 +442,9 @@ own `f` not interned in SHAPES, `(foo:bar)` marked, and a string never
 closed marked quietly.
 
 ## L7 as built (2026-11-17)
+
+*Gone in swank-plan W9: Swank serves the break, and the debugger is
+swank-plan's W4.*
 
 The server (`serve.lisp`, about 130 lines more), `27-lisp.scm`'s prompt and
 restart list, and three keys the Rust client passes through.

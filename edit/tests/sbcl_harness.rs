@@ -1030,6 +1030,177 @@ fn the_repl_typed_at() {
     ed.snap("after-everything");
 }
 
+/// A file the SLIME tools are tried on (swank-plan W4–W7): a macro taking
+/// a body, a leaf and its caller, and a function that breaks.
+const TOOLS: &str = "(in-package :shapes)
+
+(defmacro twice (&body body) `(progn ,@body ,@body))
+
+(defun leaf (x) (* x x))
+
+(defun caller (y)
+  (+ 1 (leaf y)))
+
+(defun breaks (n)
+  (declare (optimize (debug 2)))
+  (let ((half n))
+    (car half)))
+";
+
+/// What the tools test does, each step leaving tools.lisp on screen and
+/// SBCL at its top level, so any order is one a person could work in.
+#[derive(Clone, Copy, Debug)]
+enum Tool {
+    Debugger,
+    WhoCalls,
+    Inspect,
+    Macroexpand,
+    Trace,
+}
+
+impl Edit {
+    /// The cursor on line LINE (0-based) of the buffer, COL characters in:
+    /// where a person would click. Keys move it as the editor's own keys do
+    /// in vi or not; this is the one place the harness does not type.
+    fn put_cursor(&mut self, line: usize, col: usize) {
+        self.eval(&format!("(%editor-goto-line (editor-pane-id) {line})"));
+        for _ in 0..col {
+            self.key("right");
+        }
+    }
+    fn page_says(&mut self, text: &str) -> bool {
+        self.value(&format!("(and (string-contains (harness-buffer) {}) #t)", sq(text))) == "#t"
+    }
+}
+
+fn tool_step(tool: Tool, ed: &mut Edit, rng: &mut Rng) {
+    match tool {
+        // W4: a call that breaks, sent from the file; C-h e is the
+        // debugger; v goes to the call's source; a leaves.
+        Tool::Debugger => {
+            let n: usize = ed.value("(harness-count-prefix \"error: \")").parse().unwrap();
+            ed.new_line_at_end();
+            ed.type_text("(breaks 4)");
+            ed.done_typing();
+            ed.key("C-M-x");
+            ed.wait(&format!("(> (harness-count-prefix \"error: \") {n})"), "the break", 20);
+            ed.keys(&["C-h", "e"]);
+            ed.wait("(debugger-showing?)", "the debugger's page", 10);
+            assert!(ed.page_says("BREAKS"), "the call is listed: {}", ed.value("(harness-buffer)"));
+            ed.snap("debugger");
+            ed.key("v");
+            ed.wait("(equal? (harness-buffer-name) \"tools.lisp\")", "the call's source", 10);
+            let line = ed.line();
+            assert!(line.contains("(car half)") || line.contains("(defun breaks") || line.contains("(let ((half"), "at the call: {line:?}");
+            ed.keys(&["C-h", "e"]);
+            ed.wait("(debugger-showing?)", "the debugger again", 10);
+            ed.key("a");
+            ed.wait("(zero? *sbcl-level*)", "the break to be left", 10);
+            ed.find_file("tools.lisp");
+        }
+        // W5: who calls LEAF -- CALLER, and RET goes to the call, not to
+        // CALLER's defun; M-, comes back.
+        Tool::WhoCalls => {
+            ed.put_cursor(4, 7);
+            ed.keys(&["C-c", "C-w", "c"]);
+            ed.wait("(and *edit* (equal? (%edit :pane) (mini-id)) (string-prefix? \"1 calls of leaf\" (%edit :prompt)))", "the callers", 10);
+            ed.snap("who-calls");
+            let menu = ed.menu();
+            assert!(menu.first().is_some_and(|m| m.contains("CALLER")), "{menu:?}");
+            let row = menu[0].clone();
+            let key = *rng.pick(&["return", "tab"]);
+            ed.take_from_menu(&row, key);
+            if ed.value("(and *edit* (equal? (%edit :pane) (mini-id)) #t)") == "#t" {
+                ed.key("return");
+            }
+            ed.wait("(and (string-contains (harness-line) \"(leaf y)\") #t)", "the call", 10);
+            assert_eq!(ed.value("(cadr (%editor-cursor (editor-pane-id)))"), "7", "on (leaf y), not the defun");
+            ed.key("M-,");
+            ed.wait("(string-prefix? \"(defun leaf\" (harness-line))", "back from the call", 10);
+        }
+        // W6: an object inspected, a part of it, back and forward, and out.
+        Tool::Inspect => {
+            ed.keys(&["C-c", "S-i"]);
+            ed.wait("(and *edit* (equal? (%edit :pane) (mini-id)) (string-prefix? \"Inspect\" (%edit :prompt)))", "the inspect prompt", 10);
+            ed.keys(&["C-a", "C-k"]);
+            ed.type_text("(list \"hello\" (make-hash-table))");
+            ed.key("return");
+            ed.wait("(inspector-showing?)", "the inspector", 10);
+            let list = ed.value("(car *inspector*)");
+            ed.snap("inspector");
+            // The string's part, as a click on it.
+            ed.eval("(inspector-part (inspector-part-named \"hello\"))");
+            ed.wait(&format!("(not (equal? (car *inspector*) {list}))"), "into the string", 10);
+            let string = ed.value("(car *inspector*)");
+            ed.key("l");
+            ed.wait(&format!("(equal? (car *inspector*) {list})"), "back to the list", 10);
+            ed.key("r");
+            ed.wait(&format!("(equal? (car *inspector*) {string})"), "forward to the string", 10);
+            ed.find_file("tools.lisp");
+        }
+        // W7: a use of the macro expanded once, in its page.
+        Tool::Macroexpand => {
+            ed.new_line_at_end();
+            ed.type_text("(twice (print 1))");
+            ed.done_typing();
+            if ed.vi {
+                ed.key("0");
+            } else {
+                ed.key("C-a");
+            }
+            ed.keys(&["C-c", "return"]);
+            ed.wait("(equal? (harness-buffer-name) \"*macroexpansion*\")", "the expansion", 10);
+            assert!(ed.page_says("PROGN") && ed.page_says("(PRINT 1)"), "{}", ed.value("(harness-buffer)"));
+            ed.snap("macroexpansion");
+            ed.find_file("tools.lisp");
+        }
+        // W7: LEAF traced, a call of it said in the REPL, untraced.
+        Tool::Trace => {
+            ed.put_cursor(4, 7);
+            ed.keys(&["C-c", "C-t"]);
+            ed.wait("(and (string-contains (harness-echo) \"traced\") #t)", "traced", 10);
+            ed.keys(&["C-c", "C-z"]);
+            ed.wait("(equal? (%typing-pane) 2)", "the REPL", 5);
+            ed.type_text("(shapes::caller 3)");
+            ed.key("return");
+            ed.wait("(and (any (lambda (r) (string-contains r \"LEAF 3)\")) (harness-transcript)) #t)", "the trace", 20);
+            ed.snap("trace");
+            ed.find_file("tools.lisp");
+            ed.put_cursor(4, 7);
+            ed.keys(&["C-c", "C-t"]);
+            ed.wait("(and (string-contains (harness-echo) \"untraced\") #t)", "untraced", 10);
+        }
+    }
+}
+
+/// SLIME's tools by their keys (swank-plan W4–W7): the debugger, who-calls,
+/// the inspector, macroexpand and trace, in an order the seed draws.
+#[test]
+fn the_slime_tools_by_their_keys() {
+    need_sbcl!();
+    let (mut rng, seed) = Rng::new("the_slime_tools_by_their_keys");
+    let _said = SeedOnPanic("the_slime_tools_by_their_keys", seed);
+    let vi = rng.coin();
+    let mut ed = Edit::start("tools", "verbs.lisp", seed, vi, PackageBy::ModeLine, false);
+    std::fs::write(ed.dir.join("tools.lisp"), TOOLS).unwrap();
+    ed.keys(&["C-c", "C-b"]);
+    ed.wait("(sbcl-running?)", "SBCL to start", 30);
+    ed.wait("(harness-saw-prefix? \"=> #<PACKAGE \\\"SHAPES-USER\\\">\")", "the verbs", 30);
+    // Compiled and loaded, C-c C-k: SBCL knows who calls what only of
+    // compiled code (C-c C-b evaluates, and who-calls finds nothing then,
+    // as it does under SLIME).
+    ed.find_file("tools.lisp");
+    ed.keys(&["C-c", "C-k"]);
+    ed.wait("(and (string-suffix? \"=> BREAKS\" (harness-echo)) (harness-idle?))", "the tools file compiled and loaded", 30);
+    let mut tools = vec![Tool::Debugger, Tool::WhoCalls, Tool::Inspect, Tool::Macroexpand, Tool::Trace];
+    rng.shuffle(&mut tools);
+    eprintln!("  vi {vi}: {tools:?}");
+    for tool in tools {
+        tool_step(tool, &mut ed, &mut rng);
+    }
+    ed.snap("after-everything");
+}
+
 /// The real `claude`: in the scene and at the REPL, a suggestion shows, it
 /// uses the verb's own keywords, and taken, it runs. What it says is the
 /// model's, so only that is held to. Ignored by default: slow and billed.

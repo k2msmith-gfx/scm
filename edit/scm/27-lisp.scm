@@ -28,11 +28,6 @@
 ;## (a local named `a`) starts with a space.
 
 (define *sbcl-program* "sbcl")   ; what sbcl-start runs
-; Which server SBCL runs (docs/swank-plan.md): swank, the Lisp half of
-; SLIME (30-swank), or serve -- serve.lisp's own protocol over 14-remote's
-; client, until W9 takes it out. Read when SBCL starts.
-(define *sbcl-server* 'swank)
-(define (swank-server?) (eq? *sbcl-server* 'swank))
 (define *sbcl-init* #t)          ; load ~/.sbclrc (Quicklisp and the rest)? (D1)
 (define *sbcl-repl-package* "CL-USER")
 (define *sbcl-level* 0)          ; how many breaks deep the connection is
@@ -67,14 +62,9 @@
 (define (sbcl-running?) (and (sbcl-conn) #t))
 
 (define (sbcl-sends-running)
-  ; How many sends and REPL lines SBCL has not answered yet: over Swank,
-  ; one answered with its break is the break's, not running.
-  (if (swank-server?) (swank-unanswered) (%remote-running (sbcl-conn))))
-
-(define (sbcl-idle?)
-  ; Can SBCL be asked something now? Over Swank always -- a question runs
-  ; on a worker of its own; over serve.lisp, only with nothing running.
-  (or (swank-server?) (zero? (%remote-running (sbcl-conn)))))
+  ; How many sends and REPL lines SBCL has not answered yet: one answered
+  ; with its break is the break's, not running.
+  (swank-unanswered))
 
 (define (sbcl-start)
   "Start SBCL as the backend, or answer the one running — M-x sbcl-start,
@@ -222,20 +212,12 @@ The one running stops first; M-x remote-stop stops it."
   ; follows every edit (found by tests/sbcl_harness.rs, 2026-12-12).
   ; Over Swank a question runs on a worker of its own: never behind a
   ; send, and never taken for a value Swank waits for.
-  (if (swank-server?)
-      ; A request's form is read by Swank in a package that uses no other
-      ; (W1): a call into a package names it; plain Common Lisp is read in
-      ; CL-USER by edit-serve::evaluated.
-      (swank-ask conn (if (any (lambda (p) (string-prefix? p call)) '("(edit-serve:" "(swank" "(cl:"))
-                          call
-                          (string-append "(edit-serve::evaluated " (lisp-string call) ")")))
-      (and (not *sbcl-asking*)
-           (let ((n (%remote-running conn)))
-             (or (zero? n) (and %sbcl-reading (= n 1))))
-           (guard (e (#t #f))
-             (let ((r (%remote-eval conn call #f 5)))
-               (and (eq? (%alist-ref r :status #f) 'ok)
-                    (read (open-input-string (%alist-ref r :value "NIL")))))))))
+  ; A request's form is read by Swank in a package that uses no other
+  ; (W1): a call into a package names it; plain Common Lisp is read in
+  ; CL-USER by edit-serve::evaluated.
+  (swank-ask conn (if (any (lambda (p) (string-prefix? p call)) '("(edit-serve:" "(swank" "(cl:"))
+                      call
+                      (string-append "(edit-serve::evaluated " (lisp-string call) ")"))))
 
 (define (lisp-true? x)
   ; A Lisp T as it comes back: T read from serve.lisp's text, #t over Swank.
@@ -319,7 +301,7 @@ outside a break or while a restart waits for its value."
 completion and describe asked in the buffer's package, the REPL's prompt
 its package's and its break level, a break's restarts listed under its
 error, and a REPL line whole when its brackets close."
-  (let ((base (if (swank-server?) (swank-base conn) (remote-backend conn "sbcl"))))
+  (let ((base (swank-base conn)))
     (append
       (list (cons :eval-async
                   (lambda (src k)
@@ -436,7 +418,6 @@ error, and a REPL line whole when its brackets close."
   ; "signature\ndocumentation" strings, or '().
   (or (and (> *lisp-suggest-hints* 0)
            (sbcl-running?)
-           (sbcl-idle?)
            (let* ((pkg (lisp-ask-package))
                   (head (let ((h (if (*at-repl?*) (form-head-before before) (%editor-head (editor-pane-id)))))
                           (and h (string-downcase (%text h)))))
@@ -529,13 +510,7 @@ error, and a REPL line whole when its brackets close."
           (sbcl-read-poll))
         (guard (e (#t (set! %sbcl-reading #f)))
           (set! %sbcl-reading #t)
-          (if (swank-server?)
-              (swank-ask-async (sbcl-conn) (lisp-call "read-check" text) heard)
-              (hash-table-set! *remote-callbacks*
-                (cons (sbcl-conn) (%remote-eval-async (sbcl-conn) (lisp-call "read-check" text) #f))
-                (lambda (r)
-                  (heard (and (eq? (%alist-ref r :status #f) 'ok)
-                              (guard (e (#t #f)) (read (open-input-string (%alist-ref r :value "T"))))))))))))))
+          (swank-ask-async (sbcl-conn) (lisp-call "read-check" text) heard))))))
 
 (%read-watch "lisp")
 (set! *wake-hooks* (cons sbcl-read-poll *wake-hooks*))
@@ -565,15 +540,11 @@ error, and a REPL line whole when its brackets close."
                                     (list p (%text (%buffer-text eid b))))))
                            (%buffer-mru eid)))
          (here (if path (%lisp-definitions path name open) '()))
-         ; Over Swank, where SBCL says it is defined comes first (W5): what
-         ; was compiled from a buffer, or loaded from a file, even never
-         ; saved or outside the project.
-         (swank (swank-definition-sites name))
-         (loaded (if (and (sbcl-running?) (not (swank-server?)))
-                     (let ((s (lisp-ask (sbcl-conn) (lisp-call "definitions-in" (lisp-buffer-package) name))))
-                       (if (list? s) (filter (lambda (site) (and (list? site) (= (length site) 4))) s) '()))
-                     '())))
-    (let loop ((sites (append swank here loaded)) (out '()))
+         ; Where SBCL says it is defined comes first (W5): what was
+         ; compiled from a buffer, or loaded from a file, even never saved
+         ; or outside the project.
+         (swank (swank-definition-sites name)))
+    (let loop ((sites (append swank here)) (out '()))
       ; Each place once: the same file and line found two ways is one.
       (match sites
         (() (reverse out))
@@ -690,8 +661,7 @@ starts. A .lisp, .lsp, .cl or .asd file is set so when opened."
 
 (define (lisp-swank-question what form k)
   ; FORM asked of Swank in the buffer's package, (K value) with its answer.
-  (cond ((not (swank-server?)) (echo what " needs SBCL over Swank (*sbcl-server*)"))
-        ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
+  (cond ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
         (else (k (swank-ask (sbcl-conn) form (lisp-buffer-package))))))
 
 (define (lisp-edit-value)

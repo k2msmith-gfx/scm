@@ -88,8 +88,7 @@
       (_ #f))))
 
 (define (inspector-ready?)
-  (cond ((not (swank-server?)) (echo "the inspector needs SBCL over Swank") #f)
-        ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it") #f)
+  (cond ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it") #f)
         (else #t)))
 
 (define (inspect-expression src)

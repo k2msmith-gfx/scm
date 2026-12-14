@@ -20,9 +20,7 @@
 ;## message, restarts and calls); what it does when a restart lets it
 ;## finish -- USE-VALUE's value, CONTINUE's -- comes later and is shown in
 ;## the transcript as a late answer: `=> 43`.
-;##
-;## (set! *sbcl-server* 'serve) before SBCL starts gives serve.lisp's own
-;## protocol back, until W9 takes it out.
+
 
 (define *swank-contribs*
   '("swank-repl" "swank-arglists" "swank-fuzzy" "swank-c-p-c" "swank-fancy-inspector"
@@ -45,9 +43,7 @@
             "--eval" (string-append "(setf swank-loader:*fasl-directory* " (lisp-string fasl) ")")
             "--eval" "(swank-loader:init :setup nil)"
             "--eval" (string-append "(swank:swank-require '(" (string-join *swank-contribs* " ") "))")
-            "--eval" "(push :edit-serve-compile-only *features*)"
             "--eval" (string-append "(load " (lisp-string serve) ")")
-            "--eval" "(setf *features* (remove :edit-serve-compile-only *features*))"
             "--eval" "(setf swank-repl::*listener-eval-function* 'edit-serve::locked-repl-eval)"
             ; Swank's indentation updates are for Emacs, and the thread that
             ; makes them walks every package: it broke on the read check's
@@ -72,19 +68,15 @@
 (hash-table-set! *backend-transports* "sbcl"
   (list (cons :start (lambda (program args dir)
                        (set! *swank-attached* #f)
-                       (if (swank-server?)
-                           (swank-start-conn program (swank-sbcl-args) dir)
-                           (%remote-start program 0 args dir))))
-        (cons :address (lambda (conn) (if (swank-server?) (and (not (%swank-closed conn)) (%swank-address conn)) (%remote-address conn))))
+                       (swank-start-conn program (swank-sbcl-args) dir)))
+        (cons :address (lambda (conn) (and (not (%swank-closed conn)) (%swank-address conn))))
         (cons :close (lambda (conn)
-                       (if (swank-server?)
-                           (let ((was *swank-attached*))
-                             (set! *swank-attached* #f)
-                             (%swank-close conn)
-                             (and was (string-append "detached from SBCL at " was ", which runs on")))
-                           (%remote-close conn))))
-        (cons :interrupt (lambda (conn) (if (swank-server?) (swank-interrupt conn) (%remote-interrupt conn))))
-        (cons :subscribe (lambda (conn) (unless (swank-server?) (%remote-subscribe conn))))))
+                       (let ((was *swank-attached*))
+                         (set! *swank-attached* #f)
+                         (%swank-close conn)
+                         (and was (string-append "detached from SBCL at " was ", which runs on")))))
+        (cons :interrupt (lambda (conn) (swank-interrupt conn)))
+        (cons :subscribe (lambda (conn) #f))))
 
 ; ── Attaching (W8) ────────────────────────────────────────────────────────
 
@@ -94,11 +86,9 @@
 (define (swank-load-serve! conn)
   ; serve.lisp into an image edit did not start, sent as text (the image
   ; may be on another machine): what completion, describe, the sends and
-  ; the read of a buffer's package are answered by. Compiled only, so its
-  ; own listener does not start. #t, or why not.
+  ; the read of a buffer's package are answered by. #t, or why not.
   (let* ((text (slurp (%edit-path "sbcl/serve.lisp")))
-         (form (string-append "(cl:let ((cl:*features* (cl:cons :edit-serve-compile-only cl:*features*)))"
-                              " (cl:load (cl:make-string-input-stream " (lisp-string text) ")) cl:t)")))
+         (form (string-append "(cl:progn (cl:load (cl:make-string-input-stream " (lisp-string text) ")) cl:t)")))
     (match (%swank-ask conn form "COMMON-LISP-USER" *swank-start-secs*)
       ((:ok #t) #t)
       (other (*show-value* other)))))
@@ -114,7 +104,6 @@
   asks, when there is one."
   (cond
     ((not addr) (read-minibuffer "Attach to Swank at: " sbcl-connect #f "127.0.0.1:4005"))
-    ((not (swank-server?)) (echo "sbcl-connect needs SBCL over Swank (*sbcl-server* 'swank)"))
     (else
       (echo "attaching to " addr "…")
       (stop-backends)

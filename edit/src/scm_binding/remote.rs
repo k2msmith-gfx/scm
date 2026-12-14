@@ -47,10 +47,10 @@ use super::{val_num, val_text, val_textv};
 struct Inbox {
     /// Requests a caller is blocked on, by id: their answer goes straight
     /// to the waiter.
-    waiting: Mutex<HashMap<u64, mpsc::Sender<(Response, String)>>>,
+    waiting: Mutex<HashMap<u64, mpsc::Sender<Response>>>,
     /// Async sends not yet answered, and the answers that have come.
     pending: Mutex<HashSet<u64>>,
-    done: Mutex<VecDeque<(Response, String)>>,
+    done: Mutex<VecDeque<Response>>,
     /// Events the server pushed, as they came (S40): wire text, read on
     /// the UI thread, since a `Val` cannot cross threads.
     events: Mutex<VecDeque<String>>,
@@ -200,12 +200,10 @@ fn read_loop(mut stream: TcpStream, inbox: Arc<Inbox>, addr: String) {
                     }
                     inbox.next();
                     let waiter = inbox.waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&answer.id);
-                    // The text goes too: keys scm's Response does not know
-                    // (SBCL's break, below) are read from it.
                     if let Some(w) = waiter {
-                        let _ = w.send((answer, text));
+                        let _ = w.send(answer);
                     } else if inbox.pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&answer.id) {
-                        inbox.done.lock().unwrap_or_else(|e| e.into_inner()).push_back((answer, text));
+                        inbox.done.lock().unwrap_or_else(|e| e.into_inner()).push_back(answer);
                         crate::wake::wake();
                     }
                 }
@@ -225,13 +223,10 @@ fn read_loop(mut stream: TcpStream, inbox: Arc<Inbox>, addr: String) {
     let ids: Vec<u64> = inbox.pending.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
     let mut done = inbox.done.lock().unwrap_or_else(|e| e.into_inner());
     for id in ids {
-        done.push_back((
-            Response {
-                id,
-                outcome: Outcome::Failed { message: why.clone(), output: String::new(), host_stopped: true, backtrace: Vec::new(), locals: Vec::new() },
-            },
-            String::new(),
-        ));
+        done.push_back(Response {
+            id,
+            outcome: Outcome::Failed { message: why.clone(), output: String::new(), host_stopped: true, backtrace: Vec::new(), locals: Vec::new() },
+        });
     }
     drop(done);
     crate::wake::wake();
@@ -314,11 +309,6 @@ fn send(conn: &mut Conn, op: Op) -> Result<u64, String> {
 /// is interrupted from a second connection, and the wait goes on for its
 /// (host-stopped) answer.
 fn ask(id: u32, op: Op, timeout: Duration) -> Result<Response, String> {
-    ask_text(id, op, timeout).map(|(answer, _)| answer)
-}
-
-/// [`ask`], with the answer's text as it came.
-fn ask_text(id: u32, op: Op, timeout: Duration) -> Result<(Response, String), String> {
     let (rx, addr) = CONNS.with(|c| -> Result<_, String> {
         let mut conns = c.borrow_mut();
         let conn = conns.get_mut(&id).ok_or("no such connection")?;
@@ -356,13 +346,13 @@ fn running(id: u32) -> usize {
 }
 
 /// Every async answer that has come, on every connection: (connection,
-/// answer, its text).
-fn drain() -> Vec<(u32, Response, String)> {
+/// answer).
+fn drain() -> Vec<(u32, Response)> {
     CONNS.with(|c| {
         let conns = c.borrow();
         let mut out = Vec::new();
         for (&id, conn) in conns.iter() {
-            out.extend(conn.inbox.done.lock().unwrap_or_else(|e| e.into_inner()).drain(..).map(|(r, text)| (id, r, text)));
+            out.extend(conn.inbox.done.lock().unwrap_or_else(|e| e.into_inner()).drain(..).map(|r| (id, r)));
         }
         out
     })
@@ -416,99 +406,6 @@ pub fn close_all() {
 
 fn entry(k: &str, v: Val) -> Val {
     Val::Pair(Box::new(Val::Keyword(k.into())), Box::new(v))
-}
-
-/// An eval's answer as a backend RESULT: ((:status . ok) (:value .
-/// "printed") (:output . "…")) or ((:status . error) (:message . "…")
-/// (:output . "…") (:backtrace . ("form  at loc" …)) (:host-stopped . #t/#f)),
-/// and after either the keys of TEXT, the answer as it came, that only a
-/// server of another language sends ([`EXTRA_KEYS`]).
-fn eval_result(outcome: Outcome, text: &str) -> Result<Val, String> {
-    let mut result = eval_outcome(outcome)?;
-    if let Val::List(entries) = &mut result {
-        entries.extend(extra_keys(text).into_iter().map(|(k, v)| entry(&k, v)));
-    }
-    Ok(result)
-}
-
-/// The keys an eval's answer may carry that scm's protocol does not have:
-/// SBCL's (edit/sbcl/serve.lisp, docs/sbcl-plan.md L7) — the break level
-/// the connection is in, its numbered restarts, each call's locals beside
-/// `:backtrace`, the restart waiting for a value, and the package the next
-/// line reads in; and the compiler's warnings with where each one's form
-/// began in the text sent (L6).
-const EXTRA_KEYS: [&str; 7] = ["level", "restarts", "locals", "asking", "package", "warnings", "warning-at"];
-
-/// TEXT's [`EXTRA_KEYS`], read as the wire writes them: strings with
-/// Scheme's escapes, integers, `#t`/`#f`, symbols and lists of them.
-fn extra_keys(text: &str) -> Vec<(String, Val)> {
-    let chars: Vec<char> = text.chars().collect();
-    let mut i = 0;
-    let Some(Val::List(items)) = wire_datum(&chars, &mut i) else { return Vec::new() };
-    items
-        .chunks(2)
-        .filter_map(|kv| match kv {
-            [Val::Keyword(k), v] if EXTRA_KEYS.contains(&k.as_str()) => Some((k.clone(), v.clone())),
-            _ => None,
-        })
-        .collect()
-}
-
-fn wire_datum(chars: &[char], i: &mut usize) -> Option<Val> {
-    while chars.get(*i).is_some_and(|c| c.is_whitespace()) {
-        *i += 1;
-    }
-    match *chars.get(*i)? {
-        '(' => {
-            *i += 1;
-            let mut items = Vec::new();
-            loop {
-                while chars.get(*i).is_some_and(|c| c.is_whitespace()) {
-                    *i += 1;
-                }
-                if *chars.get(*i)? == ')' {
-                    *i += 1;
-                    return Some(Val::List(items));
-                }
-                items.push(wire_datum(chars, i)?);
-            }
-        }
-        '"' => {
-            *i += 1;
-            let mut s = String::new();
-            loop {
-                let c = *chars.get(*i)?;
-                *i += 1;
-                match c {
-                    '"' => return Some(Val::Str(s)),
-                    '\\' => {
-                        let e = *chars.get(*i)?;
-                        *i += 1;
-                        s.push(match e {
-                            'n' => '\n',
-                            't' => '\t',
-                            'r' => '\r',
-                            e => e,
-                        });
-                    }
-                    c => s.push(c),
-                }
-            }
-        }
-        _ => {
-            let start = *i;
-            while chars.get(*i).is_some_and(|c| !c.is_whitespace() && *c != '(' && *c != ')' && *c != '"') {
-                *i += 1;
-            }
-            let atom: String = chars[start..*i].iter().collect();
-            Some(match atom.as_str() {
-                "#t" => Val::Bool(true),
-                "#f" => Val::Bool(false),
-                a if a.starts_with(':') => Val::Keyword(a[1..].into()),
-                a => a.parse().map_or_else(|_| Val::Sym(a.into()), Val::Int),
-            })
-        }
-    }
 }
 
 fn eval_outcome(outcome: Outcome) -> Result<Val, String> {
@@ -597,8 +494,8 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
             Some(Val::Float(x)) => *x,
             _ => 30.0,
         });
-        let (answer, text) = ask_text(conn_id(args), Op::Eval { code, source }, timeout)?;
-        eval_result(answer.outcome, &text)
+        let answer = ask(conn_id(args), Op::Eval { code, source }, timeout)?;
+        eval_outcome(answer.outcome)
     })?;
     // `(%remote-eval-in id code frame timeout)` — scm S43: evaluate in call
     // FRAME (innermost 0) of the last error the server kept, its locals in
@@ -611,8 +508,8 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
             Some(Val::Float(x)) => *x,
             _ => 30.0,
         });
-        let (answer, text) = ask_text(conn_id(args), Op::EvalIn { code, frame }, timeout)?;
-        eval_result(answer.outcome, &text)
+        let answer = ask(conn_id(args), Op::EvalIn { code, frame }, timeout)?;
+        eval_outcome(answer.outcome)
     })?;
     // `(%remote-eval-async id code source)` — send an evaluation and answer
     // its request id at once; the result arrives through %remote-poll.
@@ -626,8 +523,8 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
     // connection: ((connection request-id result) …), oldest first.
     interp.define_fn("%remote-poll", |_| {
         let mut out = Vec::new();
-        for (conn, answer, text) in drain() {
-            out.push(Val::List(vec![Val::Int(conn as i64), Val::Int(answer.id as i64), eval_result(answer.outcome, &text)?]));
+        for (conn, answer) in drain() {
+            out.push(Val::List(vec![Val::Int(conn as i64), Val::Int(answer.id as i64), eval_outcome(answer.outcome)?]));
         }
         Ok(Val::List(out))
     })?;
@@ -1498,105 +1395,103 @@ mod sbcl_tests {
         std::process::Command::new("sbcl").arg("--version").output().is_ok_and(|o| o.status.success())
     }
 
-    /// An SBCL serving on a free port, connected: the connection's id. No
-    /// init file, so the test is the same on every machine.
-    fn start_sbcl() -> u32 {
-        let serve = concat!(env!("CARGO_MANIFEST_DIR"), "/sbcl/serve.lisp");
-        let args: Vec<String> = ["--noinform", "--disable-debugger", "--no-userinit", "--load", serve, "--end-toplevel-options", "{addr}"]
-            .iter()
-            .map(|a| a.to_string())
-            .collect();
-        start("sbcl", &args, 0, None).expect("sbcl serves")
-    }
-
-    fn ask_ok(id: u32, op: Op) -> Outcome {
-        ask(id, op, Duration::from_secs(20)).expect("an answer").outcome
-    }
-
-    fn eval(id: u32, code: &str) -> Outcome {
-        ask_ok(id, Op::Eval { code: code.into(), source: None })
-    }
-
-    fn value(id: u32, code: &str) -> (String, String) {
-        match eval(id, code) {
-            Outcome::Value { value, output } => (value, output),
-            other => panic!("{code}: {other:?}"),
-        }
-    }
-
-    fn failure(id: u32, code: &str) -> (String, String, bool, Vec<String>) {
-        match eval(id, code) {
-            Outcome::Failed { message, output, host_stopped, backtrace, .. } => (message, output, host_stopped, backtrace),
-            other => panic!("{code}: {other:?}"),
-        }
-    }
-
-    /// The exit criterion of L1: a value, output kept with a failure, a
-    /// multi-form send, completion of a name just defined, describe with
-    /// docstring and lambda list — and what would open SBCL's debugger, or
-    /// wait for a terminal, answers instead.
+    /// What serve.lisp answers over Swank that Swank does not (swank-plan
+    /// W9, in place of the old wire's own test): a send's values as edit
+    /// prints them, and completion of a name just sent and of SBCL's own.
     #[test]
-    fn sbcl_answers_the_protocol() {
+    fn serve_answers_values_and_completion_over_swank() {
         if !sbcl_on_path() {
             eprintln!("sbcl is not on the PATH: skipped");
             return;
         }
-        let c = start_sbcl();
-        assert!(matches!(ask_ok(c, Op::Ping), Outcome::Pong { version } if version.starts_with("sbcl ")));
-        assert_eq!(value(c, "(+ 1 2)").0, "3");
-        // Every form, in order; the last one's value; what they printed.
-        let (v, out) = value(c, "(defun sq (x) \"Squares X.\" (* x x))\n(print :hi)\n(sq 7)");
-        assert_eq!(v, "49");
-        assert!(out.contains(":HI"), "{out:?}");
-        assert_eq!(value(c, "(values 1 \"two\")").0, "1, \"two\"");
-        assert_eq!(value(c, "(values)").0, "; No values");
-        // An error: SBCL's message, what was printed before it, the calls.
-        let (msg, out, stopped, frames) = failure(c, "(defun inner (x) (car x)) (defun outer (x) (1+ (inner (1+ x)))) (format t \"before~%\") (outer 4)");
-        assert!(msg.contains("is not of type") && msg.contains("LIST"), "{msg}");
-        assert_eq!(out, "before\n");
-        assert!(!stopped, "the script failed; the host did not stop it");
-        assert_eq!(frames.first().map(String::as_str), Some("(INNER 5)"), "the calls start where it broke: {frames:?}");
-        assert!(frames.iter().any(|f| f.starts_with("(OUTER 4)")), "{frames:?}");
-        assert!(!frames.iter().any(|f| f.contains("EDIT-SERVE")), "none of the server's own: {frames:?}");
-        // The compiler's warnings come back with a send that compiled.
-        let (v, out) = value(c, "(defun bad (x) (undefined-fn-zz x) (car 1 2))");
-        assert_eq!(v, "BAD");
-        assert!(out.contains("; warning: The function CAR is called with two arguments"), "{out:?}");
-        assert!(out.contains("; style-warning: undefined function: COMMON-LISP-USER::UNDEFINED-FN-ZZ"), "{out:?}");
-        // What would open the debugger, or read from a terminal, answers.
-        assert_eq!(failure(c, "(break \"look here\")").0, "look here");
-        assert!(failure(c, "(read-line)").0.starts_with("end of file"));
-        let (msg, _, _, frames) = failure(c, "(sq 3");
-        assert_eq!(msg, "end of file: a form is not closed");
-        assert!(frames.is_empty(), "the text was wrong, not a call: {frames:?}");
-        // The image's names: one just defined, and SBCL's own.
-        let cands = |p: &str| match ask_ok(c, Op::Complete { prefix: p.into() }) {
-            Outcome::Candidates(names) => names,
-            other => panic!("{other:?}"),
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-sbcl-serve-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("serve.lisp");
+        std::fs::write(&file, "(defun sq (x) \"Squares X.\" (* x x))\n").unwrap();
+        s.call(&format!("(open-path \"{}\")", file.to_string_lossy().replace('\\', "/")));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f) (%editor-goto-line 1 0) (eval-defun)");
+        assert!(s.settle(30.0), "the defun");
+        let send = |s: &mut super::super::standalone::Session, code: &str| {
+            s.call("(%pane-clear 2)");
+            s.call(&format!("(editor-send {} \"sexp\")", scm_string(code)));
+            assert!(s.settle(30.0), "{code}");
+            transcript()
         };
-        assert_eq!(cands("sq"), ["sq", "sqrt"]);
-        assert!(cands("sb-ext:*invoke").contains(&"sb-ext:*invoke-debugger-hook*".to_string()));
-        let describe = |n: &str| match ask_ok(c, Op::Describe { name: n.into() }) {
-            Outcome::Described(d) => d,
-            other => panic!("{other:?}"),
+        let t = send(&mut s, "(values 1 \"two\")");
+        assert!(t.iter().any(|l| l == "=> 1, \"two\""), "{t:?}");
+        let t = send(&mut s, "(values)");
+        assert!(t.iter().any(|l| l.contains("; No values")), "{t:?}");
+        let t = send(&mut s, "(progn (print :hi) (sq 7))");
+        assert!(t.iter().any(|l| l.contains(":HI")) && t.iter().any(|l| l == "=> 49"), "{t:?}");
+        let complete = |s: &mut super::super::standalone::Session, p: &str| {
+            s.eval_to_string(&format!("((backend-op (lisp-backend (sbcl-conn)) :complete) {})", scm_string(p))).unwrap()
         };
-        let d = describe("sq").expect("sq is bound");
-        assert_eq!((d.kind.as_str(), d.signature.as_deref(), d.doc.as_deref()), ("procedure", Some("(sq x)"), Some("Squares X.")));
-        assert_eq!(describe("mapcar").unwrap().signature.as_deref(), Some("(mapcar function list &rest more-lists)"));
-        assert_eq!(describe("*print-base*").unwrap().kind, "variable");
-        assert!(describe("nothing-here-zz").is_none());
-        // Is the text whole? A name in a package not made yet is.
-        let framing = |code: &str| match ask_ok(c, Op::Parse { code: code.into() }) {
-            Outcome::Framed(f) => f,
-            other => panic!("{other:?}"),
+        assert_eq!(complete(&mut s, "sq"), "(\"sq\" \"sqrt\")");
+        assert!(complete(&mut s, "sb-ext:*invoke").contains("\"sb-ext:*invoke-debugger-hook*\""));
+        s.call("(sbcl-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `with-main-thread` in an SBCL edit started, over Swank: a send is
+    /// not on the main thread and the job is, its output and its error are
+    /// the send's, one not waited for runs on, and a runaway interrupted
+    /// and given up frees the main thread.
+    #[test]
+    fn a_send_reaches_the_main_thread() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        s.call("(set! *sbcl-init* #f) (sbcl-start) (repl)");
+        let prompt = |s: &mut super::super::standalone::Session| s.eval_to_string("(repl-prompt)").unwrap();
+        let line = |s: &mut super::super::standalone::Session, text: &str| {
+            s.call("(%pane-clear 2)");
+            for c in text.chars() {
+                s.text(&c.to_string());
+            }
+            s.key("return");
+            assert!(s.settle(30.0), "SBCL answers {text}");
+            transcript()
         };
-        assert_eq!(framing("(a (b"), scm::Framing::Incomplete);
-        assert_eq!(framing("(nopkg-zz:bar #.(error \"no\"))"), scm::Framing::Complete);
-        assert_eq!(framing(")"), scm::Framing::Invalid);
-        // A REPL's (in-package …) lasts for its connection.
-        assert_eq!(value(c, "(in-package :sb-ext) *package*").0, "#<PACKAGE \"SB-EXT\">");
-        assert_eq!(value(c, "*package*").0, "#<PACKAGE \"SB-EXT\">");
-        close(c);
+        let on_main = "(eq sb-thread:*current-thread* (sb-thread:main-thread))";
+        assert!(line(&mut s, on_main).iter().any(|l| l == "=> NIL"), "a send is not on the main thread");
+        assert!(line(&mut s, &format!("(edit-serve:with-main-thread () {on_main})")).iter().any(|l| l == "=> T"));
+        let t = line(&mut s, "(edit-serve:with-main-thread () (print :there) 7)");
+        assert!(t.iter().any(|l| l.contains(":THERE")) && t.iter().any(|l| l == "=> 7"), "{t:?}");
+        // Its error is the send's: a break.
+        let t = line(&mut s, "(edit-serve:with-main-thread () (error \"on main\"))");
+        assert!(t.iter().any(|l| l == "error: on main"), "{t:?}");
+        line(&mut s, ":abort");
+        assert_eq!(prompt(&mut s), "\"CL-USER> \"");
+        // Not waited for: the send returns, the main thread goes on.
+        line(&mut s, "(defvar *ran* nil)");
+        line(&mut s, "(edit-serve:with-main-thread (:wait nil) (sleep 0.5) (setf *ran* t))");
+        assert!(line(&mut s, "*ran*").iter().any(|l| l == "=> NIL"));
+        assert!(line(&mut s, "(progn (sleep 1) *ran*)").iter().any(|l| l == "=> T"));
+        // A runaway on the main thread, interrupted and given up: the job
+        // goes too, and the main thread takes the next.
+        s.call("(%pane-clear 2)");
+        for c in "(edit-serve:with-main-thread () (loop))".chars() {
+            s.text(&c.to_string());
+        }
+        s.key("return");
+        std::thread::sleep(Duration::from_millis(300));
+        s.call("(remote-interrupt)");
+        assert!(s.settle(30.0));
+        assert!(transcript().iter().any(|l| l.starts_with("error: interrupted")), "{:?}", transcript());
+        line(&mut s, ":top");
+        assert_eq!(prompt(&mut s), "\"CL-USER> \"");
+        let t = line(&mut s, &format!("(edit-serve:with-main-thread () {on_main})"));
+        assert!(t.iter().any(|l| l == "=> T"), "the main thread is free again: {t:?}");
+        s.call("(sbcl-stop)");
+    }
+
+    fn scm_string(s: &str) -> String {
+        format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
     }
 
     fn transcript() -> Vec<String> {
@@ -2120,40 +2015,6 @@ mod sbcl_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// An interrupt from a second connection stops a runaway where it
-    /// runs, says the host stopped it, and leaves the server up.
-    #[test]
-    fn an_interrupt_stops_sbcl_and_it_stays_up() {
-        if !sbcl_on_path() {
-            eprintln!("sbcl is not on the PATH: skipped");
-            return;
-        }
-        let c = start_sbcl();
-        // Past the timeout, ask interrupts down a second connection.
-        let answer = ask(c, Op::Eval { code: "(loop)".into(), source: None }, Duration::from_millis(500)).expect("an answer");
-        match answer.outcome {
-            Outcome::Failed { message, host_stopped, backtrace, .. } => {
-                assert_eq!(message, "interrupted");
-                assert!(host_stopped);
-                // WHERE IT WAS, which is SBCL's to say and differs by
-                // version: one frame, `(LOOP)`, where the form was
-                // interpreted; under 2.6.9, which compiles a top-level
-                // form to evaluate it, the form as `loop` expands -- a
-                // `(BLOCK NIL (TAGBODY …))` -- inside the compiler's own
-                // frames (`SB-C::%COMPILE-IN-LEXENV`, `SB-IMPL::
-                // %SIMPLE-EVAL`), which nothing here trims. Held to what
-                // does not vary: it says where, and the where is the loop.
-                assert!(
-                    backtrace.iter().any(|f| f.contains("LOOP") || f.contains("TAGBODY")),
-                    "where it was: {backtrace:?}"
-                );
-            }
-            other => panic!("{other:?}"),
-        }
-        assert_eq!(value(c, "(+ 1 1)").0, "2", "the server is still up");
-        close(c);
-    }
-
     /// Attaching (swank-plan W8): an SBCL some program started with
     /// `(swank:create-server)` -- standing in for cl-ray -- is attached to,
     /// a name it defined completes, a form sent from a buffer defines a
@@ -2628,38 +2489,4 @@ mod sbcl_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// A send runs on its connection's thread; `with-main-thread` hands a
-    /// body to the process's main thread — the one macOS lets open a
-    /// window — and the send waits for it as for any call.
-    #[test]
-    fn a_send_reaches_the_main_thread() {
-        if !sbcl_on_path() {
-            eprintln!("sbcl is not on the PATH: skipped");
-            return;
-        }
-        let c = start_sbcl();
-        let on_main = "(eq sb-thread:*current-thread* (sb-thread:main-thread))";
-        assert_eq!(value(c, on_main).0, "NIL", "a send is not on the main thread");
-        assert_eq!(value(c, &format!("(edit-serve:with-main-thread () {on_main})")).0, "T");
-        // Its values, its output with the send's, the send's package.
-        let (v, out) = value(c, "(defpackage :mt (:use :cl)) (in-package :mt) (edit-serve:with-main-thread () (print :there) (values 1 (symbol-name (intern \"X\"))))");
-        assert_eq!(v, "1, \"X\"");
-        assert!(out.contains(":THERE"), "{out:?}");
-        assert_eq!(value(c, "(symbol-package (find-symbol \"X\")) ").0, "#<PACKAGE \"MT\">");
-        // Its error is the send's, a break like any other.
-        let (msg, ..) = failure(c, "(edit-serve:with-main-thread () (error \"on main\"))");
-        assert_eq!(msg, "on main");
-        assert_eq!(value(c, ":abort").0, "; Evaluation aborted");
-        // Not waited for: the send returns, the main thread goes on.
-        value(c, "(defvar *ran* nil) (edit-serve:with-main-thread (:wait nil) (sleep 0.2) (setf *ran* t))");
-        assert_eq!(value(c, "*ran*").0, "NIL");
-        assert_eq!(value(c, "(sleep 0.5) *ran*").0, "T");
-        // A runaway on the main thread: interrupted, then given up, gives
-        // the job up too — the main thread takes the next one.
-        let answer = ask(c, Op::Eval { code: "(edit-serve:with-main-thread () (loop))".into(), source: None }, Duration::from_millis(500)).expect("an answer");
-        assert!(matches!(answer.outcome, Outcome::Failed { ref message, .. } if message == "interrupted"), "{:?}", answer.outcome);
-        assert_eq!(value(c, ":abort").0, "; Evaluation aborted");
-        assert_eq!(value(c, &format!("(edit-serve:with-main-thread () {on_main})")).0, "T", "the main thread is free again");
-        close(c);
-    }
 }

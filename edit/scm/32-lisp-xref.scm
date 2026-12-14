@@ -85,7 +85,7 @@
 (define (swank-definition-sites name)
   "Where Swank says NAME is defined, as sites (path line column dspec):
   what was compiled from a buffer (C-M-x) or loaded from a file."
-  (if (and (swank-server?) (sbcl-running?))
+  (if (sbcl-running?)
       (let ((defs (swank-ask (sbcl-conn) (string-append "(swank:find-definitions-for-emacs " (lisp-string name) ")")
                              (lisp-buffer-package))))
         (if (list? defs)
@@ -136,14 +136,15 @@
          (name (or name (let ((tp (editor-text+point))) (editor-token-around (car tp) (cadr tp))))))
     (cond ((not kind) (echo "no xref " key))
           ((string=? name "") (echo "no name at point"))
-          ((not (swank-server?)) (echo "who-calls and the rest need SBCL over Swank"))
           ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
           (else
             (let* ((rows (lisp-xref-sites (cadr kind) name (cadddr kind)))
                    (labels (map car rows))
                    (eid (editor-pane-id)))
               (if (null? rows)
-                  (echo "no " (caddr kind) " " name " that SBCL knows")
+                  ; SBCL keeps who calls what for compiled code only: C-c C-b
+                  ; and C-x C-e evaluate, and record none.
+                  (echo "no " (caddr kind) " " name " that SBCL knows -- it knows them in compiled code: C-c C-k, C-c C-c, C-M-x")
                   (begin
                     (read-minibuffer
                       (string-append (number->string (length rows)) " " (caddr kind) " " name ": ")

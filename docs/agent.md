@@ -317,7 +317,8 @@ one starts a fresh `claude` for the first suggestion there.
 **In Common Lisp, the running SBCL's names.** A model knows the standard
 language and nothing of what is loaded, and asked to go on with
 `(add-sphere ` it guessed at cl-ray's arguments. So while an SBCL runs for
-the buffer and is idle, a request from a Lisp buffer carries the
+the buffer (asked on a Swank worker of its own, beside any send running),
+a request from a Lisp buffer carries the
 signatures, as that SBCL has them, of the names in play: the form the
 cursor is in, with all its documentation (a verb's parameter block); the
 names the word being typed begins; and the operators called above the
