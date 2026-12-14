@@ -273,7 +273,7 @@ impl Edit {
         (else #f)))
 (define (harness-ghost) (or (%editor-ghost (editor-pane-id)) (%pane-ghost 2)))
 (define (harness-vi) (%text (%editor-vi-mode (editor-pane-id))))
-(define (harness-idle?) (and (sbcl-running?) (zero? (%remote-running (sbcl-conn)))))
+(define (harness-idle?) (and (sbcl-running?) (zero? (sbcl-sends-running))))
 "#,
             suggest = d("suggest.scm"),
             grants = d("agent-grants.scm"),
@@ -859,7 +859,7 @@ fn repl_step(step: Step, ed: &mut Edit, repl: &mut Repl, rng: &mut Rng) {
         Step::Interrupt => {
             let runaway = *rng.pick(&["(loop)", "(loop for i from 0 do (sqrt i))", "(do () (nil))"]);
             enter(ed, repl, runaway);
-            ed.wait("(positive? (%remote-running (sbcl-conn)))", "the runaway to be running", 5);
+            ed.wait("(positive? (sbcl-sends-running))", "the runaway to be running", 5);
             std::thread::sleep(Duration::from_millis(rng.int(50, 400) as u64));
             ed.key("M-x");
             ed.type_text("remote-interrupt");

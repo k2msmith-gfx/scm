@@ -379,7 +379,9 @@ impl Session {
         let t0 = std::time::Instant::now();
         loop {
             self.poll();
-            if self.eval_to_string("(zero? (hash-table-size *remote-callbacks*))").as_deref() == Ok("#t") {
+            // Swank's (30-swank): a send or line not yet answered, or one
+            // whose break was left and whose late answer is on its way.
+            if self.eval_to_string("(and (zero? (hash-table-size *remote-callbacks*)) (zero? (swank-owed)))").as_deref() == Ok("#t") {
                 return true;
             }
             if t0.elapsed().as_secs_f64() > secs {

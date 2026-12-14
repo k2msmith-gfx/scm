@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from) are built; W3 onwards are not. Kevin took D1–D3 as
+Swank comes from) are built, and W3's first half (parity); the rest of W3 onwards is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -331,6 +331,65 @@ which fails, and the connection says it closed.
 Test: `swank_starts_from_the_copy_compiled_in` — written out to a fresh
 directory, started twice; Swank's version and `with-main-thread` on the
 main thread answer both times, and the second start is under 1.5 s.
+
+## W3 as built, first half: parity (2026-12-13)
+
+SBCL in `edit` now runs over Swank by default (`*sbcl-server*` is
+`'swank`; `'serve` brings back `serve.lisp`'s own server until W9). Every
+`sbcl_tests` test and the harness pass over Swank: the harness 40 drawn
+runs in a row across two sittings, the break test 15. What is not built
+yet is the second half of W3: D2's compile of def-forms, the sends table
+above, and the TAB-during-a-send test.
+
+- **`30-swank.scm`** is the backend `lisp-backend` builds on: a buffer's
+  send is `(edit-serve:send PKG TEXT)` on `:repl-thread` (its own restart,
+  `[ABORT] Give this send up.`, as L7 had); a REPL line is
+  `swank-repl:listener-eval` in the REPL's package; the editor's questions
+  run on a worker of their own (`t`), so they are answered while a send
+  runs. One handler takes every event (`swank-event!`, a wake hook).
+- **What is owed**, `*swank-out*`: each request the shell waits on, its
+  kind (`send`, `repl`, `cmd`, `call`), whether its break has answered it,
+  and the level it is parked at. A send answered with its break is the
+  break's and not "running"; once its break is left it is owed its late
+  return again. A break's command (a restart, `:abort`, `:top`, a value
+  typed for a restart) is seen through when the break changes, not by its
+  own answer, which comes first. `Session::settle` waits on this too
+  (`swank-owed`).
+- **A break shown again** — Swank re-sends level 1's `:debug` as level 2 is
+  left, sometimes twice, and late — is recognised by level and message and
+  says nothing; it must not see a command through (a late one settled the
+  next `:top` before it ran, the first intermittent fault).
+- **A send's break is in the send's package**, shown by its shortest name
+  (asked once, cached), and lines typed in it are read there; out of every
+  break the REPL's own package comes back.
+- **A question that breaks** on a worker is aborted at its own level only
+  (`sldb-abort` on that thread, its events quiet): `throw-to-toplevel` took
+  the user's break below it too. The pending list is innermost first, so
+  the request that raised a `:debug` is its first id.
+- **Swank reads a request in a package that uses nothing**: plain Common
+  Lisp from `lisp-ask` goes through `edit-serve::evaluated`, read in
+  CL-USER; NIL comes back as `()` and T as `#t` (`lisp-said`,
+  `lisp-true?`).
+- **Three faults the concurrency found, all in `serve.lisp`'s
+  assumptions.** Under its own server one request ran at a time; under
+  Swank they run side by side.
+  1. The read check locks every package, KEYWORD too, while it reads; a
+     send interning a keyword meanwhile broke ("Lock on package KEYWORD
+     violated when interning ALLOW-REPEATING"). Now user code (sends, and
+     REPL lines through `swank-repl::*listener-eval-function*`) and the read
+     check hold `*eval-lock*`, and the shell asks for a read only with
+     nothing running and no break open.
+  2. Swank's indentation thread walks every package and broke on the read
+     check's scratch package, deleted as it looked. edit has no use for
+     the indentation updates: `*configure-emacs-indentation*` is nil.
+  3. The same race in `serve.lisp`'s own walks (completion's package names,
+     `find-named`): scratch packages are made and dropped under
+     `*packages-lock*`, and the walks leave them out (`user-packages`).
+- **Words that changed in the tests** are Swank's: the interrupt's restart
+  is `[CONTINUE] Continue from break.`, and a symbol nobody interned is
+  `()`, not `NIL`.
+- `EDIT_SWANK_TRACE=FILE` appends every message to and from Swank to FILE:
+  each of the faults above was read off one.
 
 ## Stages
 

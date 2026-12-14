@@ -28,6 +28,11 @@
 ;## (a local named `a`) starts with a space.
 
 (define *sbcl-program* "sbcl")   ; what sbcl-start runs
+; Which server SBCL runs (docs/swank-plan.md): swank, the Lisp half of
+; SLIME (30-swank), or serve -- serve.lisp's own protocol over 14-remote's
+; client, until W9 takes it out. Read when SBCL starts.
+(define *sbcl-server* 'swank)
+(define (swank-server?) (eq? *sbcl-server* 'swank))
 (define *sbcl-init* #t)          ; load ~/.sbclrc (Quicklisp and the rest)? (D1)
 (define *sbcl-repl-package* "CL-USER")
 (define *sbcl-level* 0)          ; how many breaks deep the connection is
@@ -60,6 +65,16 @@
   (and (equal? *remote-kind* "sbcl") (remote-running)))
 
 (define (sbcl-running?) (and (sbcl-conn) #t))
+
+(define (sbcl-sends-running)
+  ; How many sends and REPL lines SBCL has not answered yet: over Swank,
+  ; one answered with its break is the break's, not running.
+  (if (swank-server?) (swank-unanswered) (%remote-running (sbcl-conn))))
+
+(define (sbcl-idle?)
+  ; Can SBCL be asked something now? Over Swank always -- a question runs
+  ; on a worker of its own; over serve.lisp, only with nothing running.
+  (or (swank-server?) (zero? (%remote-running (sbcl-conn)))))
 
 (define (sbcl-start)
   "Start SBCL as the backend, or answer the one running — M-x sbcl-start,
@@ -188,17 +203,31 @@ The one running stops first; M-x remote-stop stops it."
   ; is milliseconds, and the question waits behind it. Refused, the
   ; argument hint went missing at random as a form was typed -- the check
   ; follows every edit (found by tests/sbcl_harness.rs, 2026-12-12).
-  (and (not *sbcl-asking*)
-       (let ((n (%remote-running conn)))
-         (or (zero? n) (and %sbcl-reading (= n 1))))
-       (guard (e (#t #f))
-         (let ((r (%remote-eval conn call #f 5)))
-           (and (eq? (%alist-ref r :status #f) 'ok)
-                (read (open-input-string (%alist-ref r :value "NIL"))))))))
+  ; Over Swank a question runs on a worker of its own: never behind a
+  ; send, and never taken for a value Swank waits for.
+  (if (swank-server?)
+      ; A request's form is read by Swank in a package that uses no other
+      ; (W1): a call into a package names it; plain Common Lisp is read in
+      ; CL-USER by edit-serve::evaluated.
+      (swank-ask conn (if (any (lambda (p) (string-prefix? p call)) '("(edit-serve:" "(swank" "(cl:"))
+                          call
+                          (string-append "(edit-serve::evaluated " (lisp-string call) ")")))
+      (and (not *sbcl-asking*)
+           (let ((n (%remote-running conn)))
+             (or (zero? n) (and %sbcl-reading (= n 1))))
+           (guard (e (#t #f))
+             (let ((r (%remote-eval conn call #f 5)))
+               (and (eq? (%alist-ref r :status #f) 'ok)
+                    (read (open-input-string (%alist-ref r :value "NIL")))))))))
+
+(define (lisp-true? x)
+  ; A Lisp T as it comes back: T read from serve.lisp's text, #t over Swank.
+  (or (eq? x 'T) (eq? x #t)))
 
 (define (lisp-said x)
-  ; A Lisp answer as the shell takes it: NIL and "" are nothing.
-  (and x (not (eq? x 'NIL)) (not (equal? x "")) x))
+  ; A Lisp answer as the shell takes it: NIL and "" are nothing (NIL read
+  ; from serve.lisp's text, () over Swank).
+  (and x (not (eq? x 'NIL)) (not (null? x)) (not (equal? x "")) x))
 
 (define (sbcl-prompt)
   ; CL-USER> at the top, CL-USER[2]> two breaks down, and the restart's
@@ -273,7 +302,7 @@ outside a break or while a restart waits for its value."
 completion and describe asked in the buffer's package, the REPL's prompt
 its package's and its break level, a break's restarts listed under its
 error, and a REPL line whole when its brackets close."
-  (let ((base (remote-backend conn "sbcl")))
+  (let ((base (if (swank-server?) (swank-base conn) (remote-backend conn "sbcl"))))
     (append
       (list (cons :eval-async
                   (lambda (src k)
@@ -390,7 +419,7 @@ error, and a REPL line whole when its brackets close."
   ; "signature\ndocumentation" strings, or '().
   (or (and (> *lisp-suggest-hints* 0)
            (sbcl-running?)
-           (zero? (%remote-running (sbcl-conn)))
+           (sbcl-idle?)
            (let* ((pkg (lisp-ask-package))
                   (head (let ((h (if (*at-repl?*) (form-head-before before) (%editor-head (editor-pane-id)))))
                           (and h (string-downcase (%text h)))))
@@ -438,7 +467,7 @@ error, and a REPL line whole when its brackets close."
              (not (memv last '(#\( #\[ #\' #\` #\, #\# #\: #\|))))
         (let ((word (substring before (editor-token-start before n) n)))
           (if (and (sbcl-running?)
-                   (eq? (lisp-ask (sbcl-conn) (string-append "(and (find-package " (lisp-string (string-upcase word)) ") t)")) 'T))
+                   (lisp-true? (lisp-ask (sbcl-conn) (string-append "(cl:and (cl:find-package " (lisp-string (string-upcase word)) ") cl:t)"))))
               text
               (string-append " " text)))
         text)))
@@ -466,23 +495,28 @@ error, and a REPL line whole when its brackets close."
 
 (define (sbcl-read-poll)
   ; Put the next changed Lisp buffer to SBCL, when SBCL can take it.
+  ; Only with nothing of the user's running, nor held in a break: the
+  ; check waits for SBCL's evaluation lock (serve.lisp's *eval-lock*).
   (when (and *sbcl-read-check* (not %sbcl-reading) (not *sbcl-asking*)
-             (sbcl-running?) (zero? (%remote-running (sbcl-conn))))
+             (sbcl-running?) (zero? (sbcl-sends-running)) (zero? *sbcl-level*))
     (and-let* ((next (%read-pending "lisp")))
       (let ((path (car next)) (version (cadr next)) (text (caddr next)))
+        (define (heard said)
+          (set! %sbcl-reading #f)
+          (if (and (pair? said) (= (length said) 3))
+              (%read-result path version (car said) (cadr said) (caddr said))
+              (%read-result path version #f #f ""))
+          ; The next one waiting, or this one again if it has changed.
+          (sbcl-read-poll))
         (guard (e (#t (set! %sbcl-reading #f)))
           (set! %sbcl-reading #t)
-          (hash-table-set! *remote-callbacks*
-            (cons (sbcl-conn) (%remote-eval-async (sbcl-conn) (lisp-call "read-check" text) #f))
-            (lambda (r)
-              (set! %sbcl-reading #f)
-              (let ((said (and (eq? (%alist-ref r :status #f) 'ok)
-                               (guard (e (#t #f)) (read (open-input-string (%alist-ref r :value "T")))))))
-                (if (and (pair? said) (= (length said) 3))
-                    (%read-result path version (car said) (cadr said) (caddr said))
-                    (%read-result path version #f #f "")))
-              ; The next one waiting, or this one again if it has changed.
-              (sbcl-read-poll))))))))
+          (if (swank-server?)
+              (swank-ask-async (sbcl-conn) (lisp-call "read-check" text) heard)
+              (hash-table-set! *remote-callbacks*
+                (cons (sbcl-conn) (%remote-eval-async (sbcl-conn) (lisp-call "read-check" text) #f))
+                (lambda (r)
+                  (heard (and (eq? (%alist-ref r :status #f) 'ok)
+                              (guard (e (#t #f)) (read (open-input-string (%alist-ref r :value "T"))))))))))))))
 
 (%read-watch "lisp")
 (set! *wake-hooks* (cons sbcl-read-poll *wake-hooks*))

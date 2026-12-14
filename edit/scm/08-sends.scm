@@ -190,7 +190,10 @@
                  ; and says so, or a runaway hides every send after it.
                  (let* ((now (backend-of buf))
                         (conn (%alist-ref now :conn #f))
-                        (ahead (if conn (- (%remote-running conn) 1) 0)))
+                        (running (%alist-ref now :running #f))
+                        (ahead (cond (running (- (running) 1))
+                                     (conn (- (%remote-running conn) 1))
+                                     (else 0))))
                    (if (positive? ahead)
                      (echo label ": waiting behind " (number->string ahead) " send"
                            (if (= ahead 1) "" "s") " still running in "

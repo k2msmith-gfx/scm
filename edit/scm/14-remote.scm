@@ -41,6 +41,23 @@
 (define *scheme-dirs* (make-hash-table equal?))
 (define *backend-started* (make-hash-table equal?)) ; kind -> thunk
 
+; HOW a kind is reached, where it is not over scm's REPL protocol
+; (remote.rs): SBCL's is Swank's (30-swank, docs/swank-plan.md). Kind ->
+; an alist of :start (program args dir -> conn), :address (conn -> "h:p"
+; or #f once closed), :close, :interrupt and :subscribe (conn -> _). A
+; connection's id means nothing to another kind's prims, so *remote* is
+; only ever handed to its own kind's.
+(define *backend-transports* (make-hash-table equal?))
+(define %remote-transport
+  (list (cons :start (lambda (program args dir) (%remote-start program 0 args dir)))
+        (cons :address %remote-address)
+        (cons :close %remote-close)
+        (cons :interrupt %remote-interrupt)
+        (cons :subscribe %remote-subscribe)))
+(define (transport-op kind key)
+  (%alist-ref (hash-table-ref/default *backend-transports* kind %remote-transport) key
+              (%alist-ref %remote-transport key #f)))
+
 ; Whether this HOST lets a buffer send to another process at all, as a
 ; FORWARD HOOK answering #t, or a string saying why not. The standalone
 ; does; the modeler does not — its image IS the scene, so a send to another
@@ -233,8 +250,13 @@ itself)."
   ; the last echo standing as if it were the answer.
   (let ((b (guard (e (#t #f)) (running-image-backend buf))))
     (if b
+      ; A backend over another transport says how many of its sends are out
+      ; itself (:running, Swank's); scm's protocol counts its connection's.
       (let* ((conn (%alist-ref b :conn #f))
-             (n (if conn (guard (e (#t 0)) (%remote-running conn)) 0)))
+             (running (%alist-ref b :running #f))
+             (n (cond (running (guard (e (#t 0)) (running)))
+                      (conn (guard (e (#t 0)) (%remote-running conn)))
+                      (else 0))))
         (string-append (%alist-ref b :name "")
                        (cond ((zero? n) "")
                              ((= n 1) " · running")
@@ -317,7 +339,7 @@ Asks which call and what; (eval-in-frame 1 \"x\") asks nothing."
 
 (define (remote-running)
   "The backend's connection while it runs, else #f."
-  (and *remote* (%remote-address *remote*) *remote*))
+  (and *remote* ((transport-op *remote-kind* :address) *remote*) *remote*))
 
 (define (remote-language)
   ; The editor language of the backend's files: "scheme", "guile", "lisp".
@@ -340,7 +362,7 @@ with its packages and breaks -- else #f."
 (define (stop-backends)
   ; The one-backend rule: before another starts, the one running stops.
   (when *remote*
-    (%remote-close *remote*)
+    ((transport-op *remote-kind* :close) *remote*)
     (set! *remote* #f)))
 
 (define (remote-took! kind)
@@ -355,7 +377,7 @@ with its packages and breaks -- else #f."
     (let ((started (hash-table-ref/default *backend-started* kind #f)))
       (when started (started)))
     (status-refresh)
-    (echo kind " running at " (%remote-address *remote*) " — the REPL and the "
+    (echo kind " running at " ((transport-op kind :address) *remote*) " — the REPL and the "
           (if (equal? there "lisp") "Lisp" "Scheme") " files send there; M-x remote-stop stops it")))
 
 (define (remote-connect (addr "127.0.0.1:4007") (kind "scm"))
@@ -433,9 +455,9 @@ $PATH?"
       (let ((missing (backend-missing name)))
         (when missing (raise missing)))
       (stop-backends)
-      (set! *remote* (%remote-start (program) 0 (args)
-                                    ((hash-table-ref/default *scheme-dirs* name (lambda () #f)))))
-      (%remote-subscribe *remote*)
+      (set! *remote* ((transport-op name :start) (program) (args)
+                      ((hash-table-ref/default *scheme-dirs* name (lambda () #f)))))
+      ((transport-op name :subscribe) *remote*)
       (remote-took! name)
       *remote*)
     (_ (echo "nothing called " name " to start — " (string-join (map car *schemes*) ", ")) #f)))
@@ -525,7 +547,7 @@ the editor's image's again."
   (if (not *remote*)
     (begin (echo "no backend running") #f)
     (begin
-      (%remote-close *remote*)
+      ((transport-op *remote-kind* :close) *remote*)
       (set! *remote* #f)
       (status-refresh)
       (echo *remote-kind* " stopped — the REPL is the editor's image's")
@@ -538,5 +560,5 @@ the editor's image's again."
   (let ((b (backend-of (%editor-active-buffer (editor-pane-id)))))
     (cond ((and b (%alist-ref b :interrupt #f)) => (lambda (interrupt) (interrupt) #t))   ; (evcxr's, 26-rust-repl)
           ((and b (%alist-ref b :conn #f)) => (lambda (conn) (%remote-interrupt conn) (echo "interrupted") #t))
-          (*remote* (%remote-interrupt *remote*) (echo "interrupted") #t)
+          (*remote* ((transport-op *remote-kind* :interrupt) *remote*) (echo "interrupted") #t)
           (else (echo "nothing running elsewhere to interrupt") #f))))

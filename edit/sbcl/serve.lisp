@@ -41,7 +41,7 @@
 
 (defpackage :edit-serve
   (:use :cl)
-  (:export #:main #:in #:complete-in #:describe-in #:hints-in #:read-check #:definitions-in #:*break-on-error*
+  (:export #:main #:in #:send #:complete-in #:describe-in #:hints-in #:read-check #:definitions-in #:*break-on-error*
            #:on-main-thread #:with-main-thread #:*main-thread-error*))
 
 (in-package :edit-serve)
@@ -541,7 +541,91 @@ a buffer's symbols print as that buffer would write them.")
         (t (eval-reply :error :message text :host-stopped host-stopped
                               :frames (mapcar (lambda (f) (if (consp f) f (list f '()))) backtrace)))))))
 
+;;; ---- a buffer's send, through Swank (docs/swank-plan.md, W3) --------------
+
+(defvar *eval-lock* (sb-thread:make-mutex :name "edit-serve evaluation")
+  "Held while code of the user's runs -- a send, a REPL line -- and while
+READ-CHECK reads. The read check locks every package (KEYWORD too) as it
+reads; under Swank it runs on a worker of its own, and a send interning a
+keyword meanwhile would trip the lock (2026-12-13, the harness). Recursive:
+a line typed in a send's break runs on the same thread.")
+
+(defun locked-repl-eval (string)
+  "Swank's REPL evaluation of STRING under *EVAL-LOCK*: what
+`swank-repl:*listener-eval-function*` is set to when edit starts Swank."
+  (sb-thread:with-recursive-lock (*eval-lock*)
+    (funcall (find-symbol "REPL-EVAL" "SWANK-REPL") string)))
+
+(defun send (package code)
+  "A buffer's send, as a Swank request evaluates it -- `(edit-serve:send
+\"PKG\" \"…\")` on the REPL's thread: CODE's forms in order in PACKAGE (CL-USER,
+saying so, when it does not exist), the last one's values printed as that
+package writes them. The compiler's warnings are said in the output and
+returned with where each one's form begins in CODE (L6). An error is left
+to Swank's debugger, which serves it as a break; text that does not read
+answers (:read-error MESSAGE) and breaks nothing. Answers (:ok VALUES-TEXT
+WARNINGS WARNING-AT PACKAGE)."
+  (sb-thread:with-recursive-lock (*eval-lock*)
+    (send-locked package code)))
+
+(defun send-locked (package code)
+  (multiple-value-bind (pkg note) (package-named package)
+    (when note (format t "; ~a~%" note))
+    (let* ((*warnings* '())
+           (*package* pkg)
+           (*print-package* pkg)
+           (result
+             (catch 'request
+              (restart-case
+               (handler-bind ((sb-kernel:redefinition-warning #'muffle-warning)
+                              (warning
+                                (lambda (w)
+                                  (let ((line (format nil "; ~a: ~a"
+                                                      (if (typep w 'style-warning) "style-warning" "warning")
+                                                      (message-of w))))
+                                    (push (cons line *form-start*) *warnings*)
+                                    (format t "~a~%" line))
+                                  (muffle-warning w))))
+                 (list :values (eval-forms code)))
+               ;; Each send can be given up on its own, as serve.lisp's
+               ;; break offered (L7): Swank's own abort goes to its top.
+               (abort ()
+                 :report "Give this send up."
+                 (list :aborted))))))
+      (finish-output)
+      (let ((warnings (reverse *warnings*)))
+        (case (first result)
+          (:values (list :ok (values-text (second result)) (mapcar #'car warnings) (mapcar #'cdr warnings)
+                         (shortest-name *package*)))
+          (:aborted (list :aborted))
+          ;; eval-forms' FAILED: the text did not read.
+          (t (list :read-error (second result))))))))
+
+(defun evaluated (code)
+  "CODE's first form read in CL-USER and evaluated: its value, as data. A
+Swank request's own form is read in a package that uses no other, so the
+editor's questions written in plain Common Lisp come through this."
+  (let ((*package* (find-package :cl-user)))
+    (eval (read-from-string code))))
+
 ;;; ---- parse: is the text whole? ------------------------------------------
+
+(defvar *packages-lock* (sb-thread:make-mutex :name "edit-serve packages")
+  "Held while a scratch package lives, and while the package list is
+walked: under Swank, questions run on workers side by side, and a walk that
+meets a scratch package as it is deleted fails on it.")
+
+(defmacro with-packages-held (&body body)
+  `(sb-thread:with-recursive-lock (*packages-lock*) ,@body))
+
+(defun user-packages ()
+  "Every package but the scratch ones: those come and go as a read check or
+a framing runs on another thread."
+  (with-packages-held
+    (remove-if (lambda (p)
+                 (let ((n (package-name p)))
+                   (or (null n) (eql 0 (search "EDIT-SERVE-SCRATCH-" n)))))
+               (list-all-packages))))
 
 (defun scratch-package ()
   "A package to read in that interns nothing in the user's: the same
@@ -559,6 +643,9 @@ use-list as *PACKAGE*, so `car` still reads as CL's."
   "complete, incomplete or invalid — the protocol's `parse`. Whether the
 brackets close is the question: a name in a package that does not exist yet
 is complete text."
+  (with-packages-held (framing-held code)))
+
+(defun framing-held (code)
   (let* ((pkg (scratch-package))
          (*package* pkg)
          (*readtable* (reading-readtable))
@@ -593,7 +680,12 @@ message) where the reader stopped: just past what it could not read, in
 SBCL's words. Nothing is evaluated (`#.` reads its form and runs nothing)
 and nothing is left behind: forms are read in a throwaway package with the
 real one's use-list, and every other package is locked meanwhile, so
-`pkg::new-name` cannot intern there."
+`pkg::new-name` cannot intern there. Under *EVAL-LOCK*: nothing of the
+user's runs meanwhile to find the packages locked."
+  (sb-thread:with-recursive-lock (*eval-lock*)
+    (with-packages-held (read-check-locked text))))
+
+(defun read-check-locked (text)
   (let* ((in (make-string-input-stream text))
          (scratch (scratch-package))
          (*package* scratch)
@@ -664,7 +756,7 @@ own), and package names themselves as `pkg:`."
          (do-symbols (s *package*)
            (when (and (starts (symbol-name s) prefix) (meaningful-p s))
              (push (lowercase-name s) names)))
-         (dolist (p (list-all-packages))
+         (dolist (p (user-packages))
            (dolist (n (cons (package-name p) (package-nicknames p)))
              (when (and (starts n prefix) (plusp (length prefix)))
                (push (format nil "~a:" (string-downcase n)) names)))))))
@@ -754,7 +846,7 @@ it, as cl-ray's add-sphere at a REPL still in CL-USER. NIL for none, or
 more than one."
   (and (not (find #\: name))
        (let ((key (string-upcase name)) (found '()))
-         (dolist (p (list-all-packages))
+         (dolist (p (user-packages))
            (unless (or (eq p (find-package :common-lisp)) (eq p (find-package :keyword)) (sbcl-package-p p))
              (multiple-value-bind (s how) (find-symbol key p)
                (when (and (eq how :external) (eq (symbol-package s) p)

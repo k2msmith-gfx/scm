@@ -1859,7 +1859,8 @@ mod sbcl_tests {
         let stroke = |s: &mut super::super::standalone::Session, key: &str| {
             s.call("(%pane-clear 2)");
             s.text(key);
-            assert!(s.settle(30.0), "SBCL answers {key}");
+            let settled = s.settle(30.0);
+            assert!(settled, "SBCL answers {key}: {:?} {:?}", s.eval_to_string("(map (lambda (k) (list k (vector-ref (hash-table-ref *swank-out* k) 0) (vector-ref (hash-table-ref *swank-out* k) 2) (vector-ref (hash-table-ref *swank-out* k) 3))) (hash-table-keys *swank-out*))"), s.eval_to_string("(list *sbcl-level* (hash-table-size *remote-callbacks*))"));
         };
         let has = |want: &str| transcript().iter().any(|l| l == want);
         // A call's locals reach the error pane.
@@ -1933,7 +1934,8 @@ mod sbcl_tests {
         s.call("(remote-interrupt)");
         assert!(s.settle(30.0));
         assert!(has("error: interrupted  (stopped)"), "{:?}", transcript());
-        assert!(has("  0: [CONTINUE] Go on with the evaluation."), "{:?}", transcript());
+        // Swank's words for the interrupt's CONTINUE.
+        assert!(has("  0: [CONTINUE] Continue from break."), "{:?}", transcript());
         line(&mut s, "(plusp *n*)");
         assert!(has("=> T"), "the work so far is there: {:?}", transcript());
         s.call("(%pane-clear 2)");
@@ -1943,7 +1945,8 @@ mod sbcl_tests {
         assert!(s.settle(30.0));
         assert!(has("error: interrupted  (stopped)"), "it went on, and stopped again: {:?}", transcript());
         line(&mut s, ":top");
-        assert_eq!(prompt(&mut s), "\"CL-USER> \"");
+        let p = prompt(&mut s);
+        assert_eq!(p, "\"CL-USER> \"", "{:?} {:?} {:?}", s.eval_to_string("(map (lambda (k) (list k (vector-ref (hash-table-ref *swank-out* k) 0) (vector-ref (hash-table-ref *swank-out* k) 2) (vector-ref (hash-table-ref *swank-out* k) 3))) (hash-table-keys *swank-out*))"), s.eval_to_string("(list *sbcl-level* *swank-breaks*)"), transcript());
         s.call("(sbcl-stop)");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2003,7 +2006,8 @@ mod sbcl_tests {
         s.call(r##"(%editor-edit 1 "#\\notachar" "#\\a")"##);
         assert_eq!(read(&mut s), "()");
         let left = s.eval_to_string(r#"(lisp-ask (sbcl-conn) "(list (find-symbol \"BRAND-NEW\" :shapes) (find-symbol \"F\" :shapes))")"#).unwrap();
-        assert_eq!(left, "(NIL NIL)", "reading interned nothing in SHAPES");
+        // NIL comes back from Swank as the empty list.
+        assert_eq!(left, "(() ())", "reading interned nothing in SHAPES");
         // A package that does not exist.
         s.call(r#"(%editor-edit 1 "(list #\\a)" "(list (foo:bar))")"#);
         let got = read(&mut s);

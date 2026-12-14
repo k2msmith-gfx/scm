@@ -328,9 +328,10 @@ struct Shared {
     /// aborts this client sends on its own. Their answers are dropped, and
     /// a break they raise is aborted.
     orphans: Mutex<HashSet<u64>>,
-    /// Debug threads in a break this client is aborting: their `:debug-*`
-    /// events are not the shell's.
-    quiet: Mutex<HashSet<String>>,
+    /// Breaks this client is aborting, (thread, level): their `:debug-*`
+    /// events are not the shell's. A question asked on a break's own thread
+    /// (a call's locals) breaks a level below the user's, on that thread.
+    quiet: Mutex<HashSet<(String, i64)>>,
     /// Everything for the shell, in order.
     inbox: Mutex<VecDeque<Sx>>,
     /// Output acknowledgements held for the next poll.
@@ -338,6 +339,17 @@ struct Shared {
     /// Ids for requests this client makes on its own (aborts).
     next_id: Mutex<u64>,
     closed: Mutex<Option<String>>,
+}
+
+/// `EDIT_SWANK_TRACE=FILE`: every message to and from Swank appended to
+/// FILE, for a fault that only timing shows.
+fn trace(line: &str) {
+    if let Some(path) = std::env::var_os("EDIT_SWANK_TRACE") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -370,6 +382,7 @@ impl Shared {
             return Err(why);
         }
         let id = self.id();
+        trace(&format!("swank -> {id} {thread} {form}"));
         self.write(&format!("(:emacs-rex {form} {} {thread} {id})", lisp_string(package)))?;
         Ok(id)
     }
@@ -381,6 +394,7 @@ impl Shared {
 
     /// One message from Swank, routed.
     fn take(&self, msg: Sx) {
+        trace(&format!("swank <- {msg:?}"));
         let xs = msg.as_list();
         match xs.first().and_then(Sx::kw) {
             Some("ping") if xs.len() == 3 => {
@@ -408,31 +422,30 @@ impl Shared {
                     self.push(msg);
                 }
             }
-            // (:debug THREAD LEVEL CONDITION RESTARTS FRAMES PENDING-IDS)
+            // (:debug THREAD LEVEL CONDITION RESTARTS FRAMES PENDING-IDS),
+            // the pending requests innermost first (`*pending-continuations*`,
+            // pushed as each is taken): the first raised it.
             Some("debug") if xs.len() == 7 => {
                 let thread = xs[1].thread_text().unwrap_or_default();
-                let ids: Vec<u64> = xs[6].as_list().iter().filter_map(Sx::int).map(|n| n as u64).collect();
-                let unread = {
-                    let waiting = lock(&self.waiting);
-                    let orphans = lock(&self.orphans);
-                    ids.iter().any(|id| waiting.contains_key(id) || orphans.contains(id))
-                        && !ids.iter().any(|id| lock(&self.pending).contains(id))
-                };
+                let level = xs[2].int().unwrap_or(0);
+                let raised_by = xs[6].as_list().first().and_then(Sx::int).map(|n| n as u64);
+                let unread = raised_by.is_some_and(|id| lock(&self.waiting).contains_key(&id) || lock(&self.orphans).contains(&id));
                 if unread {
-                    lock(&self.quiet).insert(thread.clone());
+                    // This level only: the user's break below it stays.
+                    lock(&self.quiet).insert((thread.clone(), level));
                     let id = self.id();
                     lock(&self.orphans).insert(id);
-                    let _ = self.write(&format!("(:emacs-rex (swank:throw-to-toplevel) \"COMMON-LISP-USER\" {thread} {id})"));
+                    let _ = self.write(&format!("(:emacs-rex (swank:sldb-abort) \"COMMON-LISP-USER\" {thread} {id})"));
                 } else {
                     self.push(msg);
                 }
             }
             Some("debug-activate" | "debug-return") => {
-                let thread = xs.get(1).and_then(Sx::thread_text).unwrap_or_default();
-                let quiet = lock(&self.quiet).contains(&thread);
+                let key = (xs.get(1).and_then(Sx::thread_text).unwrap_or_default(), xs.get(2).and_then(Sx::int).unwrap_or(0));
+                let quiet = lock(&self.quiet).contains(&key);
                 if quiet {
-                    if xs[0].kw() == Some("debug-return") && xs.get(2).and_then(Sx::int) == Some(1) {
-                        lock(&self.quiet).remove(&thread);
+                    if xs[0].kw() == Some("debug-return") {
+                        lock(&self.quiet).remove(&key);
                     }
                 } else {
                     self.push(msg);
@@ -587,7 +600,14 @@ fn rex(id: u32, form: &str, package: &str, thread: &str) -> Result<u64, String> 
 /// `(:abort TEXT)`. A break it raises is aborted (the answer is then
 /// `(:abort …)`); past `timeout` it is given up — its answer, should one
 /// come, is dropped and its break aborted.
+#[cfg(test)]
 fn ask(id: u32, form: &str, package: &str, timeout: Duration) -> Result<Sx, String> {
+    ask_on(id, form, package, "t", timeout)
+}
+
+/// [`ask`] on THREAD: a break's own (`frame-locals-and-catch-tags` must run
+/// there), or `t` for a worker of its own.
+fn ask_on(id: u32, form: &str, package: &str, thread: &str, timeout: Duration) -> Result<Sx, String> {
     let (rx, shared, rid) = with_conn(id, |c| {
         let (tx, rx) = mpsc::channel();
         let rid = {
@@ -596,7 +616,7 @@ fn ask(id: u32, form: &str, package: &str, timeout: Duration) -> Result<Sx, Stri
             lock(&c.shared.waiting).insert(rid, tx);
             rid
         };
-        if let Err(e) = c.shared.write(&format!("(:emacs-rex {form} {} t {rid})", lisp_string(package))) {
+        if let Err(e) = c.shared.write(&format!("(:emacs-rex {form} {} {thread} {rid})", lisp_string(package))) {
             lock(&c.shared.waiting).remove(&rid);
             return Err(e);
         }
@@ -704,9 +724,9 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         };
         rex(conn_id(args), &form, &package, &thread).map(|n| Val::Int(n as i64))
     })?;
-    // `(%swank-ask conn form package secs)` — ask and wait, on a worker of
-    // its own: `(:ok value)` or `(:abort text)`. Raises when the
-    // connection is gone or SECS pass.
+    // `(%swank-ask conn form package secs [thread])` — ask and wait, on a
+    // worker of its own or on THREAD (a break's, as text): `(:ok value)` or
+    // `(:abort text)`. Raises when the connection is gone or SECS pass.
     interp.define_fn("%swank-ask", |args| {
         let form = text_arg(args, 1, "%swank-ask")?;
         let package = val_text(args, 2).unwrap_or_else(|| "COMMON-LISP-USER".into());
@@ -714,7 +734,11 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
             Some(Val::Int(_) | Val::Float(_)) => val_num(args, 3),
             _ => 5.0,
         };
-        ask(conn_id(args), &form, &package, Duration::from_secs_f64(secs)).map(|x| x.to_val())
+        let thread = match args.get(4) {
+            Some(Val::Int(n)) => n.to_string(),
+            _ => val_text(args, 4).unwrap_or_else(|| "t".into()),
+        };
+        ask_on(conn_id(args), &form, &package, &thread, Duration::from_secs_f64(secs)).map(|x| x.to_val())
     })?;
     // `(%swank-send conn message)` — write MESSAGE, framed, as it is.
     interp.define_fn("%swank-send", |args| {
