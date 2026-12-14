@@ -54,7 +54,7 @@ while b sum (dist a b)))
 class Edit:
     started = []
 
-    def __init__(self, project):
+    def __init__(self, project, extra_init="", first="README.md"):
         Edit.started.append(self)
         init = project / ".film-init.scm"
         init.write_text(
@@ -63,10 +63,13 @@ class Edit:
 (set! *suggest-log-file* #f)
 (%editor-set-vi 0)
 (set! %login-shell (lambda () "/bin/sh"))
-""")
+""" + extra_init)
         env = dict(os.environ, EDIT_FILM_PORT=str(PORT), EDIT_FILM_SIZE="1600x1000", EDIT_FILM_SCALE="1.25",
                    EDIT_INIT=str(init))
-        self.proc = subprocess.Popen([str(EDIT), "README.md"], cwd=project, env=env,
+        env.update(PS1="$ ", BASH_SILENCE_DEPRECATION_WARNING="1")
+        for k in ("ENV", "BASH_ENV"):
+            env.pop(k, None)
+        self.proc = subprocess.Popen([str(EDIT), first], cwd=project, env=env,
                                      stdout=subprocess.DEVNULL, stderr=open(project / ".edit.log", "w"))
         for _ in range(400):
             if self.proc.poll() is not None:

@@ -135,11 +135,28 @@ The one running stops first; M-x remote-stop stops it."
                          (loop rest))))))))
       "COMMON-LISP-USER"))
 
+(define (lisp-first-in-package text)
+  ; The package of TEXT's first (in-package …), wherever it is, or #f.
+  (let ((i (string-contains text "(in-package")))
+    (and i
+         (let* ((line (let count ((k 0) (n 0)) (cond ((= k i) n) ((char=? (string-ref text k) #\newline) (count (+ k 1) (+ n 1))) (else (count (+ k 1) n)))))
+                (nl (string-contains text "\n" i))
+                (col (- (or nl (string-length text)) (let back ((k i)) (if (or (= k 0) (char=? (string-ref text (- k 1)) #\newline)) k (back (- k 1)))))))
+           (%lisp-package text line col)))))
+
 (define (lisp-buffer-package)
   ; The package a send from the point is read in: the nearest
-  ; (in-package …) above it, else the one the file starts in.
-  (let ((at (%editor-cursor (editor-pane-id))))
-    (or (%lisp-package (%editor-text (editor-pane-id)) (car at) (cadr at)) (lisp-file-package))))
+  ; (in-package …) above it; else, as SLIME's slime-find-buffer-package
+  ; has it, the first one below -- the point at the top of a file is in the
+  ; file's package, not CL-USER (2026-12-14: C-c I from line 1 read
+  ; *square* in CL-USER) -- else the one the mode line or the directory
+  ; gives.
+  (let* ((text (%editor-text (editor-pane-id)))
+         (at (%editor-cursor (editor-pane-id))))
+    (or (%lisp-package text (car at) (cadr at))
+        (lisp-mode-line-package (%text text))
+        (lisp-first-in-package (%text text))
+        (lisp-file-package))))
 
 (define (lisp-ask-package)
   ; Where a name is asked about: at the REPL's line, the REPL's package (an

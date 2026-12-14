@@ -343,6 +343,15 @@
     ((path #f depth) (open-path path) (focus-scene-editor))
     (_ #f)))
 
+(define (files-load)
+  "l in the tree: open the selected file and run it whole in its own
+  language's image -- a .lisp file in SBCL, a .scm file in Scheme -- as
+  C-c C-b would from its buffer."
+  (match (and (positive? (vector-length *files-rows*)) (vector-ref *files-rows* *files-sel*))
+    ((path #f depth) (open-path path) (focus-scene-editor) (eval-buffer))
+    ((path #t depth) (echo "a folder: l loads a file"))
+    (_ #f)))
+
 (define (files-delete)
   "Delete the selected file from the disk, once you answer y — the
   delete key in the tree. Gone for good: it is not moved to a trash. A
@@ -411,7 +420,7 @@
 (define (bind-files-keys)
   "(bind-files-keys)  ->  :files
 
-The tree's own keys: up/down (p/n) move, RET opens, right/left (+/-)
+The tree's own keys: up/down (p/n) move, RET opens, l opens and runs the file in its image, right/left (+/-)
 expand and collapse, g reads the disk again, i hides what git ignores
 (shown, dimmed, by default) or shows it again, r
 changes the root, . roots it at the selected folder, ^ a level up, delete
@@ -423,6 +432,7 @@ gives the keyboard back. Call it once the host's tree pane exists."
                   (list "up" files-previous)
                   (list "p" files-previous)
                   (list "return" files-activate)
+                  (list "l" files-load)
                   (list "right" files-expand)
                   (list "+" files-expand)
                   (list "left" files-collapse)
@@ -476,6 +486,7 @@ gives the keyboard back. Call it once the host's tree pane exists."
 (define-menu
   :files
   (list (list "open" files-activate "RET")
+        (list "load into the image" files-load "l")
         (list "expand" files-expand "+")
         (list "collapse" files-collapse "-")
         (list "collapse all" files-collapse-all)

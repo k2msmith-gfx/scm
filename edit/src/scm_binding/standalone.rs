@@ -1929,6 +1929,18 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         s.call("(files-set-root \"new/deeper\") ((%edit :on-submit) \"y\")");
         assert!(dir.join("src/new/deeper").is_dir());
         assert_eq!(s.eval_to_string("*files-root*").unwrap(), format!("\"{root}/src/new/deeper\""));
+        // l opens the selected file and runs it in its image: a Scheme file,
+        // the editor's own (2026-12-14, the tree's "load into the image").
+        let loaded = dir.join("src/new/deeper/loaded.scm");
+        std::fs::write(&loaded, "(define files-loaded-it 42)\n").unwrap();
+        s.call("(files-refresh)");
+        s.call(&format!("(files-reveal \"{}\")", std::fs::canonicalize(&loaded).unwrap().to_string_lossy()));
+        s.call("(files-focus)");
+        s.key("l");
+        assert!(s.settle(10.0), "the file ran");
+        assert_eq!(s.eval_to_string("(buffer-name (%editor-active-buffer 1))").unwrap(), "\"loaded.scm\"", "opened");
+        assert_eq!(s.eval_to_string("files-loaded-it").unwrap(), "42", "and run in the image");
+        assert!(s.eval_to_string("(%item-labels (hash-table-ref *menus* :files))").unwrap().contains("load into the image"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

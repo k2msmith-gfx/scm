@@ -1661,6 +1661,16 @@ mod sbcl_tests {
         std::fs::write(&plain, "(add-ball :at 3)\n").unwrap();
         s.call(&format!("(open-path \"{}\")", path(&plain)));
         assert_eq!(s.eval_to_string("(lisp-buffer-package)").unwrap(), "\"COMMON-LISP-USER\"");
+        // Above the file's (in-package …) -- its first line, a comment: the
+        // package is the one below, as SLIME's is (2026-12-14: C-c I from
+        // line 1 read *square* in CL-USER).
+        let headed = dir.join("headed.lisp");
+        std::fs::write(&headed, ";;;; headed.lisp\n(in-package :verbs-user)\n(add-ball :at 3)\n").unwrap();
+        s.call(&format!("(open-path \"{}\") (%editor-goto-line 1 0)", path(&headed)));
+        assert_eq!(s.eval_to_string("(lisp-buffer-package)").unwrap(), "\"VERBS-USER\"", "above the in-package");
+        s.call("(%editor-goto-line 1 2)");
+        assert_eq!(s.eval_to_string("(lisp-buffer-package)").unwrap(), "\"VERBS-USER\"", "below it");
+        s.call(&format!("(open-path \"{}\")", path(&plain)));
         // A verb typed where its package is not used -- cl-ray's add-sphere
         // at a REPL still in CL-USER: the suggester was told nothing, and
         // guessed ray's keywords (:center, make-point; Kevin, 2026-12-12).
