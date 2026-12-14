@@ -436,6 +436,14 @@ its way); a command not yet seen through; a question of the editor's."
             (set! *swank-restart-value* #f)
             (swank-answer-line! conn v))
           (swank-prompt-refresh)))
+    ; (swank:inspect x) in running code: the page shows it. Waited on, it
+    ; is answered at once -- the code goes on; SLIME answers when its
+    ; inspector is closed.
+    ((:inspect page thread tag)
+      (inspector-show! page)
+      (when (and (number? tag) thread (not (null? thread)))
+        (%swank-send conn (string-append "(:emacs-return " (if (number? thread) (number->string thread) (*show-value* thread))
+                                         " " (number->string tag) " nil)"))))
     ((:read-aborted . _) (set! *swank-reading* #f) (set! *sbcl-asking* #f) (swank-prompt-refresh))
     ((:y-or-n-p thread tag question)
       (read-minibuffer (string-append question " (y/n) ")

@@ -249,6 +249,9 @@
               (let ((d (debugger-live))) (when d (debugger-call d (cadr at)) (echo (debugger-call-text d (cadr at)))))
               (loop (+ n 1))))))))
 
+; More keys on a call, ("key" . (lambda (call) …)): the inspector's `i`.
+(define *debugger-extra-keys* '())
+
 (define (debugger-key s)
   "A key typed on the debugger's page; #t when it was the debugger's."
   (let ((i (debugger-current-call)))
@@ -261,6 +264,7 @@
           ((equal? s "r") (on-call debugger-restart-call))
           ((equal? s "R") (on-call (lambda (i) (read-minibuffer (string-append "Return from " (debugger-call-text *swank-dbg* i) ": ")
                                                                 (lambda (src) (debugger-return-from i src))))))
+          ((assoc s *debugger-extra-keys*) => (lambda (k) (on-call (cdr k))))
           ((equal? s "n") (debugger-move 1) #t)
           ((equal? s "p") (debugger-move -1) #t)
           ((equal? s "a") (swank-command! (sbcl-conn) "(swank:sldb-abort)") #t)

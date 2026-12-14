@@ -2154,6 +2154,61 @@ mod sbcl_tests {
         close(c);
     }
 
+    /// The inspector (swank-plan W6): a list holding a string and a hash
+    /// table -- into the string, back, into the table; a CLOS object's
+    /// slots; a 10,000-element vector arrives a page at a time.
+    #[test]
+    fn the_inspector_goes_into_parts_and_back_and_pages_a_long_vector() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-inspect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("insp.lisp");
+        std::fs::write(
+            &file,
+            "(defvar *h* (let ((h (make-hash-table))) (setf (gethash :colour h) 42) h))\n(defvar *l* (list \"hello\" *h*))\n(defclass pt () ((x :initarg :x) (y :initarg :y)))\n",
+        )
+        .unwrap();
+        s.call(&format!("(open-path \"{}\")", file.to_string_lossy().replace('\\', "/")));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f) (eval-buffer)");
+        assert!(s.settle(30.0), "the buffer");
+        let page = |s: &mut super::super::standalone::Session| s.eval_to_string("(inspector-markdown)").unwrap();
+        let title = |s: &mut super::super::standalone::Session| s.eval_to_string("(car *inspector*)").unwrap();
+        assert_eq!(s.eval_to_string("(inspect-expression \"*l*\")").unwrap(), "#t");
+        assert_eq!(s.eval_to_string("(if (inspector-showing?) 1 0)").unwrap(), "1", "the page is up");
+        let list_title = title(&mut s);
+        assert!(page(&mut s).contains("hello"), "{}", page(&mut s));
+        // Into the string.
+        let n = s.eval_to_string("(inspector-part-named \"hello\")").unwrap();
+        assert_eq!(s.eval_to_string(&format!("(inspector-part {n})")).unwrap(), "#t");
+        assert!(title(&mut s).contains("hello") || title(&mut s).contains("CHARACTER"), "the string: {}", title(&mut s));
+        // Back to the list, and into the table.
+        assert_eq!(s.eval_to_string("(inspector-back)").unwrap(), "#t");
+        assert_eq!(title(&mut s), list_title);
+        let n = s.eval_to_string("(inspector-part-named \"HASH-TABLE\")").unwrap();
+        s.call(&format!("(inspector-part {n})"));
+        let p = page(&mut s);
+        assert!(p.contains("COLOUR") && p.contains("42"), "the table: {p}");
+        // A CLOS object's slots.
+        s.call("(inspect-expression \"(make-instance 'pt :x 11 :y 22)\")");
+        let p = page(&mut s);
+        assert!(p.contains("X") && p.contains("11") && p.contains("22"), "the slots: {p}");
+        // A long vector comes a page at a time.
+        s.call("(inspect-expression \"(make-array 10000 :initial-element 7)\")");
+        let first = s.eval_to_string("(length (caddr *inspector*))").unwrap().parse::<usize>().unwrap();
+        assert!(first < 5000, "not all at once: {first} parts");
+        assert_ne!(s.eval_to_string("(cadddr *inspector*)").unwrap(), "#f", "more to come");
+        assert_eq!(s.eval_to_string("(inspector-more)").unwrap(), "#t");
+        let then = s.eval_to_string("(length (caddr *inspector*))").unwrap().parse::<usize>().unwrap();
+        assert!(then > first, "m added the next: {first} -> {then}");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Finding things over Swank (swank-plan W5): where a name sent with
     /// C-M-x is defined, found again by its snippet when lines above it were
     /// added and never saved; and who-calls on a leaf lists its caller, the

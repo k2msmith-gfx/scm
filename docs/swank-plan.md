@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger) and W5 (finding things) are built; W6 onwards is not. Kevin took D1–D3 as
+Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger), W5 (finding things) and W6 (the inspector) are built; W7 onwards is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -480,6 +480,21 @@ SBCL's xref gives the caller's definition; the place is moved to the first
 Test: `m_dot_and_who_calls_go_where_swank_says` -- two lines added above a
 sent defun, unsaved, and Swank's place is found at its new line; who-calls
 LEAF gives CALLER at `(leaf y)`'s line and column.
+
+## W6 as built (2026-12-13)
+
+`33-inspector.scm`: Swank's inspector page (`:title`, `:content` of text,
+`(:value TEXT N)` parts and `(:action TEXT N)` buttons) as a markdown page,
+`*inspector*`, each part a link. RET or a click inspects a part or does an
+action; `l` `r` back and forward, `g` again, `m` the next 500 parts of a
+long object (`inspector-range`), `*` a part to the REPL as its `*`, `q`
+leaves. Opened by C-c I (`C-c S-i`; an expression, the one before the point
+offered), by `i` on the debugger's page (a local of the current call,
+`inspect-in-frame`), and by Swank's `:inspect` event, which is answered at
+once (SLIME answers when its inspector closes). Text that markdown would
+read as markup is put in a code span; a link's brackets become ⁅ ⁆.
+
+Test: `the_inspector_goes_into_parts_and_back_and_pages_a_long_vector`.
 
 ## Stages
 
