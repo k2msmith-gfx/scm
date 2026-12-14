@@ -288,30 +288,62 @@ impl Edit {
         );
         std::fs::write(dir.join("init.scm"), init).unwrap();
 
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-        let log = std::fs::File::create(dir.join("edit.log")).unwrap();
-        let child = Command::new(env!("CARGO_BIN_EXE_edit"))
-            .arg(file)
-            .current_dir(&dir)
-            .env("EDIT_FILM_PORT", port.to_string())
-            .env("EDIT_FILM_SIZE", "1400x900")
-            .env("EDIT_INIT", dir.join("init.scm"))
-            .stdout(Stdio::null())
-            .stderr(log)
-            .spawn()
-            .expect("edit starts");
-        let t0 = Instant::now();
-        let sock = loop {
-            match TcpStream::connect(("127.0.0.1", port)) {
-                Ok(s) => break s,
-                Err(_) if t0.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_millis(50)),
-                Err(e) => panic!("edit did not open its film port: {e}"),
+        // A free port, asked of the system and let go, can be taken before
+        // edit listens on it -- the other harness test, and the Swank each
+        // one starts, ask the same way (2026-12-13: "film: cannot listen",
+        // and the harness talked to whoever had it). Edit then exits before
+        // it greets: start it again on another.
+        for attempt in 1..=5 {
+            let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let log = std::fs::File::create(dir.join("edit.log")).unwrap();
+            let mut child = Command::new(env!("CARGO_BIN_EXE_edit"))
+                .arg(file)
+                .current_dir(&dir)
+                .env("EDIT_FILM_PORT", port.to_string())
+                .env("EDIT_FILM_SIZE", "1400x900")
+                .env("EDIT_INIT", dir.join("init.scm"))
+                .stdout(Stdio::null())
+                .stderr(log)
+                .spawn()
+                .expect("edit starts");
+            let t0 = Instant::now();
+            let sock = loop {
+                if child.try_wait().ok().flatten().is_some() {
+                    break None;
+                }
+                match TcpStream::connect(("127.0.0.1", port)) {
+                    Ok(s) => break Some(s),
+                    Err(_) if t0.elapsed() < Duration::from_secs(30) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(e) => panic!("edit did not open its film port: {e}"),
+                }
+            };
+            let Some(sock) = sock else { continue };
+            sock.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+            let mut ed = Edit { child, sock, dir: dir.clone(), shots: shots.clone(), shot: 0, seed, vi };
+            match ed.greeting() {
+                Ok(()) => return ed,
+                Err(e) => {
+                    let _ = ed.child.kill();
+                    eprintln!("edit did not greet on port {port} (attempt {attempt}): {e}");
+                }
             }
-        };
-        sock.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
-        let mut ed = Edit { child, sock, dir, shots, shot: 0, seed, vi };
-        ed.read_reply();
-        ed
+        }
+        panic!("edit did not start in five tries: see {}", dir.join("edit.log").display());
+    }
+
+    /// The prompt edit opens its film port with; Err when what answered was
+    /// not edit.
+    fn greeting(&mut self) -> Result<(), String> {
+        let mut data = String::new();
+        let mut buf = [0u8; 1 << 16];
+        while !data.ends_with("edit> ") {
+            let n = self.sock.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("closed".into());
+            }
+            data.push_str(&String::from_utf8_lossy(&buf[..n]));
+        }
+        Ok(())
     }
 
     fn read_reply(&mut self) -> String {

@@ -560,7 +560,7 @@ a line typed in a send's break runs on the same thread.")
   (sb-thread:with-recursive-lock (*eval-lock*)
     (funcall (find-symbol "REPL-EVAL" "SWANK-REPL") string)))
 
-(defun send (package code &optional (mode "eval") filename)
+(defun send (package code &optional (mode "eval") filename position)
   "A buffer's send, as a Swank request evaluates it -- `(edit-serve:send
 \"PKG\" \"…\")` on the REPL's thread: CODE's forms in order in PACKAGE (CL-USER,
 saying so, when it does not exist), the last one's values printed as that
@@ -574,11 +574,14 @@ MODE is how (swank-plan D2): \"eval\" evaluates each form; \"defs\" (C-M-x)
 compiles a form whose head begins DEF, as SLIME's C-c C-c, and evaluates
 anything else; \"compile\" compiles the text as a file is compiled and loads
 it (C-c C-c, C-c M-c, C-c C-k); \"pprint\" evaluates and pretty-prints the
-values (C-c C-p). FILENAME is the buffer's file, for what is compiled."
+values (C-c C-p). FILENAME is the buffer's file, for what is compiled, and
+POSITION (a number, or its digits) where CODE begins in that buffer: a
+compiled call's source is then a place in the buffer (W4)."
   (sb-thread:with-recursive-lock (*eval-lock*)
-    (send-locked package code mode filename)))
+    (send-locked package code mode filename
+                 (if (stringp position) (or (parse-integer position :junk-allowed t) 0) (or position 0)))))
 
-(defun send-locked (package code &optional (mode "eval") filename)
+(defun send-locked (package code &optional (mode "eval") filename (position 0))
   (multiple-value-bind (pkg note) (package-named package)
     (when note (format t "; ~a~%" note))
     (let* ((*warnings* '())
@@ -601,7 +604,7 @@ values (C-c C-p). FILENAME is the buffer's file, for what is compiled."
                                     (format t "~a~%" line))
                                    (muffle-warning w)))))
                  (if (compiles-p mode code)
-                     (compile-text code filename)
+                     (compile-text code filename position)
                      (list :values (eval-forms code))))
                ;; Each send can be given up on its own, as serve.lisp's
                ;; break offered (L7): Swank's own abort goes to its top.
@@ -667,7 +670,7 @@ answers for a value, as an evaluated defun would."
             (push (second form) names)))))
     (and names (list (first names)))))
 
-(defun compile-text (code filename)
+(defun compile-text (code filename &optional (position 0))
   "CODE compiled as SLIME compiles a buffer's text -- a file's compilation,
 then loaded -- each compiler condition said, and kept with where it is in
 CODE. Answers (:compiled OK NAMES)."
@@ -685,9 +688,9 @@ CODE. Answers (:compiled OK NAMES)."
                                                         (funcall (swank-backend "MESSAGE") c))))
                                       (push (cons line (note-offset (funcall (swank-backend "LOCATION") c))) *warnings*)
                                       (format t "~a~%" line))))))
-                 (funcall (swank-backend "SWANK-COMPILE-STRING") code
-                          :buffer "edit" :position 0
-                          :filename (and filename (plusp (length filename)) filename))))))
+                 (let ((file (and filename (plusp (length filename)) filename)))
+                   (funcall (swank-backend "SWANK-COMPILE-STRING") code
+                            :buffer (or file "edit") :position position :filename file))))))
     (list :compiled ok (and ok (defined-names code)))))
 
 (defun pprinted-text (values)

@@ -122,6 +122,11 @@ its way); a command not yet seen through; a question of the editor's."
             (hash-table-keys *swank-out*)))
 (define *swank-repl-values* '())    ; the REPL line's values, as they come, newest first
 (define *swank-thread* #f)          ; the thread the innermost break is on, as text
+; The innermost break, for the debugger (31-debugger): #(THREAD LEVEL
+; MESSAGE TYPE RESTARTS CALLS OPENED CURRENT) -- RESTARTS Swank's ((name
+; text) …), CALLS the user's ((index text) …), OPENED index -> locals for
+; each call shown open, CURRENT the call the page's keys act on.
+(define *swank-dbg* #f)
 (define *swank-breaks* '())         ; the open breaks, innermost first: (level message listed)
 (define *swank-reading* #f)         ; (thread tag) of a line Swank waits for
 (define *swank-restart-value* #f)   ; a value typed with its restart's number: `1 42`
@@ -133,6 +138,7 @@ its way); a command not yet seen through; a question of the editor's."
   (set! *swank-repl-values* '())
   (set! *swank-thread* #f)
   (set! *swank-breaks* '())
+  (set! *swank-dbg* #f)
   (set! *swank-top-package* #f)
   (set! *swank-reading* #f)
   (set! *swank-restart-value* #f)
@@ -244,6 +250,8 @@ its way); a command not yet seen through; a question of the editor's."
         (set! *swank-breaks* (filter (lambda (b) (<= (car b) level)) *swank-breaks*))
         (set! *sbcl-level* level)
         (set! *sbcl-restarts* (caddr (assv level *swank-breaks*)))
+        (set! *swank-dbg* (swank-innermost-dbg))
+        (debugger-refresh!)
         ; Nothing is seen through by it: the debug-return before it did
         ; that, and it may come late, after the next command was given.
         (swank-prompt-refresh))
@@ -253,20 +261,29 @@ its way); a command not yet seen through; a question of the editor's."
   (match msg
     ((:debug thread level (message . _) . _)
       (match (assv level *swank-breaks*)
-        ((l m listed) (equal? m message))
+        ((l m listed . _) (equal? m message))
         (_ #f)))
     (_ #f)))
 
 (define (swank-event-new! conn msg)
   (match msg
-    ((:debug thread level (message . _) restarts frames pending)
+    ((:debug thread level (message type . _) restarts frames pending)
       (let* ((thread (if (number? thread) (number->string thread) thread))
              (interrupted (string-prefix? "Interrupt from Emacs" message))
              (text (if interrupted "interrupted" (swank-fold message)))
              (user (swank-user-frames frames))
-             (calls (map (lambda (f)
-                           (list (cadr f) #f (if (< (car f) 12) (swank-frame-locals conn thread (car f)) '())))
-                         user))
+             ; The innermost few calls' locals now, for the snapshot (C-h e
+             ; after the break); the rest when the debugger opens a call.
+             (opened (make-hash-table eqv?))
+             (calls (let loop ((fs user) (n 0) (out '()))
+                      (match fs
+                        (() (reverse out))
+                        (((i text) . rest)
+                          (let ((locals (if (< n 4) (swank-frame-locals conn thread i) '())))
+                            (when (< n 4) (hash-table-set! opened i locals))
+                            (loop rest (+ n 1) (cons (list text #f locals) out)))))))
+             (dbg (vector thread level message (if (string? type) (string-trim-both type) "")
+                          restarts user opened (if (null? user) #f (car (car user)))))
              (listed (swank-restarts-listed restarts))
              (owed (let find ((ids (reverse pending)))
                      (match ids
@@ -284,8 +301,9 @@ its way); a command not yet seen through; a question of the editor's."
                         (vector-set! o 3 level))))
                   pending)
         (swank-settle-cmds!)
-        (set! *swank-breaks* (cons (list level message listed)
+        (set! *swank-breaks* (cons (list level message listed dbg)
                                    (filter (lambda (b) (< (car b) level)) *swank-breaks*)))
+        (set! *swank-dbg* dbg)
         (set! *swank-thread* thread)
         (set! *sbcl-level* level)
         (set! *sbcl-asking* #f)
@@ -307,7 +325,14 @@ its way); a command not yet seen through; a question of the editor's."
               (begin
                 (*transcript-append* (string-append "error: " (%alist-ref r :message "")) :error)
                 (note-send-error! "break" "" (%alist-ref r :message "") calls)
-                (sbcl-heard! r))))))
+                (sbcl-heard! r))))
+        (debugger-refresh!)))
+    (_ #f)))
+
+(define (swank-innermost-dbg)
+  ; The debugger record of the innermost break still open, or #f.
+  (match *swank-breaks*
+    (((l m listed dbg) . _) dbg)
     (_ #f)))
 
 (define (swank-late! kind answer)
@@ -391,6 +416,8 @@ its way); a command not yet seen through; a question of the editor's."
         (set! *sbcl-repl-package* *swank-top-package*)
         (set! *swank-top-package* #f))
       (set! *swank-breaks* (filter (lambda (b) (< (car b) level)) *swank-breaks*))
+      (set! *swank-dbg* (swank-innermost-dbg))
+      (debugger-refresh!)
       (swank-settle-cmds!)
       (set! *sbcl-asking* #f)
       (set! *swank-reading* #f)

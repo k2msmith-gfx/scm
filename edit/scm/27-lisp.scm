@@ -184,7 +184,10 @@ The one running stops first; M-x remote-stop stops it."
                (if (member label '("buffer" "file" "compile-buffer" "compile-file")) (lisp-file-package) (lisp-buffer-package))
                run
                (lisp-send-mode label)
-               (or (buffer-path (%editor-active-buffer (editor-pane-id))) ""))))
+               (or (buffer-path (%editor-active-buffer (editor-pane-id))) "")
+               ; Where RUN begins in the buffer (its first place: a send is
+               ; the text at the point, so the same text above it is rare).
+               (number->string (or (string-contains (%editor-text (editor-pane-id)) run) 0)))))
 
 (define (lisp-send-mode label)
   ; C-M-x compiles a def-form and evaluates anything else (D2); C-c C-c,

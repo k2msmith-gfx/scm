@@ -2154,6 +2154,75 @@ mod sbcl_tests {
         close(c);
     }
 
+    /// The debugger (swank-plan W4), against a function compiled `(debug 3)`
+    /// and sent from a buffer: the call's source is `(car y)` in the buffer,
+    /// `(+ x y)` evaluated in it is 63, restarting it breaks again at the
+    /// same place, and a value returned from it finishes the send. The page
+    /// lists the call, and its keys act on it.
+    #[test]
+    fn the_debugger_goes_to_a_call_evaluates_in_it_restarts_it_and_returns_from_it() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-debugger-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dbg.lisp");
+        let defun = "(defun fr (x) (declare (optimize (debug 3))) (let ((y (* 2 x))) (car y)))";
+        std::fs::write(&file, format!("{defun}\n(fr 21)\n")).unwrap();
+        let path = file.to_string_lossy().replace('\\', "/");
+        s.call(&format!("(open-path \"{path}\")"));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f)");
+        let has = |want: &str| transcript().iter().any(|l| l.starts_with(want));
+        s.call("(%editor-goto-line 1 0) (eval-defun)");
+        assert!(s.settle(30.0), "the defun, compiled");
+        s.call("(%pane-clear 2) (%editor-goto-line 1 1) (eval-defun)");
+        assert!(s.settle(30.0), "the call breaks");
+        assert!(has("error: Value of Y in (CAR Y) is 42, not a LIST."), "{:?}", transcript());
+        let fr = s.eval_to_string("(car (find (lambda (c) (string-prefix? \"(FR \" (cadr c))) (dbg-calls *swank-dbg*)))").unwrap();
+        assert!(fr.parse::<u32>().is_ok(), "(FR 21) is one of the calls: {fr}");
+        // The page lists it, with the restarts.
+        s.call("(view-debugger)");
+        let page = s.eval_to_string("(debugger-markdown *swank-dbg*)").unwrap();
+        assert!(page.contains(&format!("(dbg:call:{fr})")) && page.contains("(FR 21)") && page.contains("(dbg:restart:0)"), "{page}");
+        assert_eq!(s.eval_to_string("(if (debugger-showing?) 1 0)").unwrap(), "1");
+        // A key on the page acts on the current call: t hides its locals
+        // (the innermost calls' were asked for as it broke), t shows them.
+        let open = |s: &mut super::super::standalone::Session| s.eval_to_string(&format!("(if (hash-table-ref/default (dbg-opened *swank-dbg*) {fr} #f) 1 0)")).unwrap();
+        assert_eq!(open(&mut s), "1");
+        s.call("(focus-scene-editor)");
+        s.text("t");
+        assert_eq!(open(&mut s), "0", "t hid the locals");
+        s.text("t");
+        assert_eq!(open(&mut s), "1", "t showed them");
+        assert!(s.eval_to_string("(%editor-text 1)").unwrap().contains("• y = 42"), "the page shows them: {}", s.eval_to_string("(%editor-text 1)").unwrap());
+        // Its source: the subform, in the buffer it was sent from.
+        let site = s.eval_to_string(&format!("(debugger-source {fr})")).unwrap();
+        let col = defun.find("(car y)").unwrap();
+        assert!(site.ends_with(&format!(" 0 {col})")), "at (car y), column {col}: {site}");
+        s.call("(go-back-from-definition)");
+        // Evaluated in it, its locals in scope.
+        let said = s.eval_to_string(&format!("(debugger-eval-in {fr} \"(+ x y)\")")).unwrap();
+        // As SLIME's echo area has it: "=> 63 (6 bits, #x3F, …)".
+        assert!(said.starts_with("\"=> 63 "), "{said}");
+        // Restarted, it breaks again at the same place.
+        s.call(&format!("(%pane-clear 2) (debugger-restart-call {fr})"));
+        assert!(s.settle(30.0), "the restarted call");
+        assert!(has("error: Value of Y in (CAR Y) is 42, not a LIST."), "it broke again: {:?}", transcript());
+        assert_eq!(s.eval_to_string("*sbcl-level*").unwrap(), "1");
+        // A value returned from it finishes the send, and the break is left.
+        let fr = s.eval_to_string("(car (find (lambda (c) (string-prefix? \"(FR \" (cadr c))) (dbg-calls *swank-dbg*)))").unwrap();
+        s.call(&format!("(%pane-clear 2) (debugger-return-from {fr} \"(quote returned)\")"));
+        assert!(s.settle(30.0), "the send goes on");
+        assert!(has("=> RETURNED"), "{:?}", transcript());
+        assert_eq!(s.eval_to_string("*sbcl-level*").unwrap(), "0");
+        assert_eq!(s.eval_to_string("(if (debugger-live) 1 0)").unwrap(), "0");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// D2 and SLIME's sends (swank-plan W3): C-M-x compiles a def-form as
     /// SLIME's C-c C-c does -- so Swank knows the file it came from -- and
     /// evaluates anything else; C-c C-c compiles; the compiler's notes mark

@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from) and W3 (SBCL over Swank: parity, D2, the sends) are built; W4 onwards is not. Kevin took D1–D3 as
+Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) and W4 (the debugger) are built; W5 onwards is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -421,6 +421,49 @@ runs** (`tab_completes_while_a_send_runs`, which fails against
   test.
 - Gates: `cargo test -p edit` (239) twice, the harness 25 drawn runs in a
   row, clippy clean.
+
+## W4 as built (2026-12-13)
+
+**The debugger, live, as a page** (`31-debugger.scm`): C-h e during an
+SBCL break opens `*debugger*` (after the break, C-h e is still the
+snapshot). It shows the condition, its type, the restarts and the user's
+calls, each a link, and is written again in place as the break changes (a
+call opened, a break inside it, the break left, which the page then says).
+
+| on the page | does |
+|---|---|
+| RET, `v` | goes to the call's source -- the subform, in the buffer it was sent from or the file it was loaded from; M-, comes back. RET on a restart takes it |
+| `t` | shows or hides the call's locals (each printed: the inspector is W6) |
+| `e` | evaluates an expression in the call, in its package, locals in scope |
+| `r` | restarts the call |
+| `R` | returns a value from the call; the send goes on with it |
+| `n`, `p` | the next, previous call |
+| digit, `a`, `q` | a restart, abort, leave the page |
+| click | a call becomes current; a restart is taken |
+
+The keys act on the call under the cursor, else the last one the page was
+on. Each is a procedure of a call's number -- `debugger-source`,
+`debugger-eval-in`, `debugger-restart-call`, `debugger-return-from`,
+`debugger-toggle-locals` -- which is what the test drives.
+
+- **Each break keeps a record** (30-swank, `*swank-dbg*`; a stack beside
+  `*swank-breaks*`): thread, level, condition, restarts, the user's calls
+  with Swank's frame numbers, and which are open. Locals are asked for the
+  four innermost calls as it breaks (the snapshot needs them), the rest on
+  `t`. It had been twelve, eagerly; a frame with no debug info answers
+  with a break of its own (aborted, but noise).
+- **A call's source is a place in the buffer** because the compile is told
+  where the sent text begins (`edit-serve:send`'s POSITION, from 27-lisp's
+  wrap): Swank's location is `(:offset START OFF)`, START the position given
+  and OFF the subform's within the text.
+- Wording that is SBCL's: compiled code's type error reads "Value of Y in
+  (CAR Y) is 42, not a LIST."; `eval-string-in-frame` answers as SLIME's
+  echo area does, "=> 63 (6 bits, #x3F, #o77, #b111111)".
+- Test: `the_debugger_goes_to_a_call_evaluates_in_it_restarts_it_and_returns_from_it`
+  -- `(fr 21)` compiled `(debug 3)` and sent: its source is `(car y)` at its
+  column, `(+ x y)` is 63, restart breaks again at level 1, returning
+  `'returned` finishes the send (`=> RETURNED`) and the break is gone; `t`
+  typed on the page hides and shows the locals.
 
 ## Stages
 
