@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) and W4 (the debugger) are built; W5 onwards is not. Kevin took D1–D3 as
+Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger) and W5 (finding things) are built; W6 onwards is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -464,6 +464,22 @@ on. Each is a procedure of a call's number -- `debugger-source`,
   column, `(+ x y)` is 63, restart breaks again at level 1, returning
   `'returned` finishes the send (`=> RETURNED`) and the break is gone; `t`
   typed on the page hides and shows the locals.
+
+## W5 as built (2026-12-13)
+
+`32-lisp-xref.scm`. **M-.** asks Swank (`find-definitions-for-emacs`)
+first, then the project's index and the open buffers (27-lisp), each place
+once. A place is `(:offset START OFF)` into the text as it was compiled;
+when it no longer begins with Swank's `:snippet` (lines moved, unsaved),
+the snippet's first line nearest it is the place. **Who-calls** and its
+family (`swank:xref`) list in the minibuffer as M-? does: C-c C-w c calls,
+w callees, r references, b binds, s sets, m macroexpands, a specializes.
+SBCL's xref gives the caller's definition; the place is moved to the first
+`(NAME` inside that form, so RET lands on the call.
+
+Test: `m_dot_and_who_calls_go_where_swank_says` -- two lines added above a
+sent defun, unsaved, and Swank's place is found at its new line; who-calls
+LEAF gives CALLER at `(leaf y)`'s line and column.
 
 ## Stages
 

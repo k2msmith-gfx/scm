@@ -176,7 +176,7 @@ mod xref;
 /// evaluates these after installing the prims and before its own prelude,
 /// so its files can bind the shell's hooks and add to its chains — never the
 /// other way round.
-pub const SHELL: &[&str] = &["00-base", "01-handlers", "02-keymap", "03-menus", "04-minibuffer", "05-buffers", "06-help", "07-backend", "08-sends", "09-complete", "10-xref", "11-diagnostics", "12-error-pane", "13-term", "14-remote", "15-guile", "16-repl-commands", "17-files", "18-search", "19-ex", "20-rust", "21-ray", "22-warnings", "23-structure", "24-refactor", "25-agent", "26-rust-repl", "27-lisp", "28-suggest", "29-settings", "30-swank", "31-debugger"];
+pub const SHELL: &[&str] = &["00-base", "01-handlers", "02-keymap", "03-menus", "04-minibuffer", "05-buffers", "06-help", "07-backend", "08-sends", "09-complete", "10-xref", "11-diagnostics", "12-error-pane", "13-term", "14-remote", "15-guile", "16-repl-commands", "17-files", "18-search", "19-ex", "20-rust", "21-ray", "22-warnings", "23-structure", "24-refactor", "25-agent", "26-rust-repl", "27-lisp", "28-suggest", "29-settings", "30-swank", "31-debugger", "32-lisp-xref"];
 
 /// Where [`SHELL`]'s files are in the tree this binary was built from. They
 /// are read from there while it exists, so an edit to one takes effect
@@ -222,6 +222,7 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("29-settings", include_str!("../scm/29-settings.scm")),
     ("30-swank", include_str!("../scm/30-swank.scm")),
     ("31-debugger", include_str!("../scm/31-debugger.scm")),
+    ("32-lisp-xref", include_str!("../scm/32-lisp-xref.scm")),
     ("host/prelude", include_str!("../scm/host/prelude.scm")),
     ("host/standalone", include_str!("../scm/host/standalone.scm")),
     ("host/themes", include_str!("../scm/host/themes.scm")),

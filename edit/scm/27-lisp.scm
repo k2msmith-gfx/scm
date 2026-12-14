@@ -563,14 +563,22 @@ error, and a REPL line whole when its brackets close."
                                     (list p (%text (%buffer-text eid b))))))
                            (%buffer-mru eid)))
          (here (if path (%lisp-definitions path name open) '()))
-         (loaded (if (sbcl-running?)
+         ; Over Swank, where SBCL says it is defined comes first (W5): what
+         ; was compiled from a buffer, or loaded from a file, even never
+         ; saved or outside the project.
+         (swank (swank-definition-sites name))
+         (loaded (if (and (sbcl-running?) (not (swank-server?)))
                      (let ((s (lisp-ask (sbcl-conn) (lisp-call "definitions-in" (lisp-buffer-package) name))))
                        (if (list? s) (filter (lambda (site) (and (list? site) (= (length site) 4))) s) '()))
                      '())))
-    (append here
-            (filter (lambda (site)
-                      (not (any (lambda (h) (and (equal? (car h) (car site)) (= (cadr h) (cadr site)))) here)))
-                    loaded))))
+    (let loop ((sites (append swank here loaded)) (out '()))
+      ; Each place once: the same file and line found two ways is one.
+      (match sites
+        (() (reverse out))
+        ((site . rest)
+          (loop rest (if (any (lambda (h) (and (equal? (real-file (car h)) (real-file (car site))) (= (cadr h) (cadr site)))) out)
+                         out
+                         (cons site out))))))))
 
 (hash-table-set! *language-definitions* "lisp" lisp-definition-sites)
 

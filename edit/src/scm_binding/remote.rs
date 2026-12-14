@@ -2154,6 +2154,42 @@ mod sbcl_tests {
         close(c);
     }
 
+    /// Finding things over Swank (swank-plan W5): where a name sent with
+    /// C-M-x is defined, found again by its snippet when lines above it were
+    /// added and never saved; and who-calls on a leaf lists its caller, the
+    /// place being the call, not the caller's `defun`.
+    #[test]
+    fn m_dot_and_who_calls_go_where_swank_says() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-xref-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("xref.lisp");
+        std::fs::write(&file, "(defun leaf (x) (* x x))\n(defun caller (y)\n  (+ 1 (leaf y)))\n").unwrap();
+        let path = file.to_string_lossy().replace('\\', "/");
+        s.call(&format!("(open-path \"{path}\")"));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f)");
+        for line in [0, 1] {
+            s.call(&format!("(%editor-goto-line 1 {line}) (eval-defun)"));
+            assert!(s.settle(30.0), "sent");
+        }
+        // Two lines added above, never saved: Swank's offset is stale and
+        // its snippet finds the defun where it is now.
+        s.call("(%editor-goto-line 1 0) (%editor-act 1 \"home\") (%editor-act 1 \"paste\" \";; one\n;; two\n\")");
+        let sites = s.eval_to_string("(swank-definition-sites \"caller\")").unwrap();
+        assert!(sites.contains(" 3 0 ") && sites.contains("xref.lisp"), "CALLER at line 4 now: {sites}");
+        // Who calls LEAF: CALLER, at the call.
+        let rows = s.eval_to_string("(map cadr (lisp-xref \"c\" \"leaf\"))").unwrap();
+        assert!(rows.contains(" 4 7)"), "(leaf y) on line 5, column 7: {rows}");
+        s.call("(edit-quit)");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The debugger (swank-plan W4), against a function compiled `(debug 3)`
     /// and sent from a buffer: the call's source is `(car y)` in the buffer,
     /// `(+ x y)` evaluated in it is 63, restarting it breaks again at the
