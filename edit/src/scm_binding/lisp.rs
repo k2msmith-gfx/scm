@@ -170,6 +170,12 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         let (text, p) = text_and_point(args);
         Ok(lisp::package_at(&text, p).map_or(Val::Bool(false), Val::Str))
     })?;
+    // `(%lisp-body-form name)` — the macro NAME takes a body (`&body`):
+    // its uses indent as body forms, two in (swank-plan W7).
+    interp.define_fn("%lisp-body-form", |args: &[Val]| {
+        crate::language::lisp::add_body_macro(&val_text(args, 0).unwrap_or_default());
+        Ok(Val::Bool(true))
+    })?;
     // `(%lisp-complete? text)` — is Lisp TEXT whole: every `(` closed, no
     // string, `|…|` or `#|` left open?
     interp.define_fn("%lisp-complete?", |args: &[Val]| Ok(Val::Bool(lisp::complete(&val_text(args, 0).unwrap_or_default()))))?;
@@ -254,5 +260,5 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         crate::host::mark_dirty_ui();
         Ok(Val::Bool(true))
     })?;
-    Ok(vec!["%lisp-form-at", "%lisp-form-before", "%lisp-package", "%lisp-complete?", "%lisp-definitions", "%lisp-warned"])
+    Ok(vec!["%lisp-form-at", "%lisp-form-before", "%lisp-package", "%lisp-complete?", "%lisp-body-form", "%lisp-definitions", "%lisp-warned"])
 }

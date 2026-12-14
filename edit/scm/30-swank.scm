@@ -113,12 +113,17 @@ its way); a command not yet seen through; a question of the editor's."
               (hash-table-keys *swank-out*))
     n))
 
-(define (swank-settle-cmds!)
+(define (swank-settle-cmds! (returned #f))
   ; A command is seen through once its break is left, a new one opens, or
   ; a line is asked for -- not by its own answer, which comes first.
+  ; RETURNED: this is a break left, and a command going further down (q,
+  ; to the top: its LEVEL) waits until the level is there, since leaving
+  ; two breaks is two returns.
   (for-each (lambda (rid)
               (let ((o (hash-table-ref/default *swank-out* rid #f)))
-                (when (and o (eq? (vector-ref o 0) 'cmd)) (hash-table-delete! *swank-out* rid))))
+                (when (and o (eq? (vector-ref o 0) 'cmd)
+                           (or (not returned) (<= *sbcl-level* (vector-ref o 3))))
+                  (hash-table-delete! *swank-out* rid))))
             (hash-table-keys *swank-out*)))
 (define *swank-repl-values* '())    ; the REPL line's values, as they come, newest first
 (define *swank-thread* #f)          ; the thread the innermost break is on, as text
@@ -418,7 +423,7 @@ its way); a command not yet seen through; a question of the editor's."
       (set! *swank-breaks* (filter (lambda (b) (< (car b) level)) *swank-breaks*))
       (set! *swank-dbg* (swank-innermost-dbg))
       (debugger-refresh!)
-      (swank-settle-cmds!)
+      (swank-settle-cmds! #t)
       (set! *sbcl-asking* #f)
       (set! *swank-reading* #f)
       (when (zero? *sbcl-level*) (set! *sbcl-restarts* '()) (set! *swank-thread* #f))
@@ -511,11 +516,14 @@ its way); a command not yet seen through; a question of the editor's."
           (swank-command! conn (string-append "(swank:invoke-nth-restart-for-emacs " (number->string *sbcl-level*) " " (number->string n) ")"))
           (k (swank-ok ""))))))
 
-(define (swank-command! conn form)
+(define (swank-command! conn form (down-to #f))
   ; A break's command, on the break's thread. Its own answer says nothing;
   ; what it does shows as the break is left (the send it lets finish
-  ; answers late) or a line is asked for.
-  (swank-out! (%swank-rex conn form "COMMON-LISP-USER" (or *swank-thread* ":repl-thread")) 'cmd (lambda (a) #f)))
+  ; answers late) or a line is asked for. DOWN-TO: the level it leaves the
+  ; breaks at (0 for q); else leaving the one it is in is enough.
+  (let ((rid (%swank-rex conn form "COMMON-LISP-USER" (or *swank-thread* ":repl-thread"))))
+    (swank-out! rid 'cmd (lambda (a) #f))
+    (vector-set! (hash-table-ref *swank-out* rid) 3 (or down-to (max 0 (- *sbcl-level* 1))))))
 
 (define (swank-eval-async conn src k)
   (guard (e (#t (k (swank-error (if (string? e) e (*show-value* e))))))
@@ -533,7 +541,7 @@ its way); a command not yet seen through; a question of the editor's."
         => (lambda (cmd)
              (case cmd
                ((abort) (swank-command! conn "(swank:sldb-abort)") (k (swank-ok "")))
-               ((top) (swank-command! conn "(swank:throw-to-toplevel)") (k (swank-ok "")))
+               ((top) (swank-command! conn "(swank:throw-to-toplevel)" 0) (k (swank-ok "")))
                (else (swank-take-restart conn cmd k)))))
       (else
         (set! *swank-repl-values* '())

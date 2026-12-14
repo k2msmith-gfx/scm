@@ -699,6 +699,42 @@ CODE. Answers (:compiled OK NAMES)."
         (format nil "~{~a~^~%~}" (mapcar (lambda (v) (string-trim '(#\Newline #\Space) (with-output-to-string (s) (pprint v s)))) values))
         "; No values")))
 
+(defun body-macro-p (symbol)
+  "Does SYMBOL name a macro whose lambda list has &BODY -- one whose uses
+indent as a body form? Swank's own rule (symbol-indentation), so edit's
+indenter agrees with Emacs's."
+  (let ((f (find-symbol "SYMBOL-INDENTATION" "SWANK")))
+    (and f (macro-function symbol) (ignore-errors (funcall f symbol)) t)))
+
+(defun body-macros (package code)
+  "The names, lower case, of the macros CODE's forms define (DEFMACRO) in
+PACKAGE that take a body: after a send, so edit indents their uses (W7)."
+  (let ((*package* (or (find-package package) (find-package :cl-user)))
+        (in (make-string-input-stream code)) (names '()))
+    (ignore-errors
+      (loop
+        (let ((form (let ((*read-eval* nil)) (read in nil in))))
+          (when (eq form in) (return))
+          (when (and (consp form) (symbolp (first form)))
+            (cond ((string= (symbol-name (first form)) "IN-PACKAGE")
+                   (let ((p (find-package (string (second form))))) (when p (setf *package* p))))
+                  ((and (string= (symbol-name (first form)) "DEFMACRO") (symbolp (second form))
+                        (body-macro-p (second form)))
+                   (push (string-downcase (symbol-name (second form))) names)))))))
+    names))
+
+(defun all-body-macros ()
+  "Every macro taking a body in the image's own packages (not CL's, not
+SBCL's): after a system is loaded."
+  (let ((names '()))
+    (dolist (p (user-packages))
+      (unless (or (eq p (find-package :common-lisp)) (sbcl-package-p p)
+                  (eql 0 (search "SWANK" (package-name p))) (eql 0 (search "EDIT-SERVE" (package-name p))))
+        (do-symbols (s p)
+          (when (and (eq (symbol-package s) p) (body-macro-p s))
+            (pushnew (string-downcase (symbol-name s)) names :test #'string=)))))
+    names))
+
 (defun evaluated (code)
   "CODE's first form read in CL-USER and evaluated: its value, as data. A
 Swank request's own form is read in a package that uses no other, so the

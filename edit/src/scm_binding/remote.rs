@@ -2154,6 +2154,91 @@ mod sbcl_tests {
         close(c);
     }
 
+    /// SLIME's small ones (swank-plan W7), one check each: macroexpand
+    /// once and fully, disassemble, apropos, the full describe, trace on and
+    /// off, threads listed and one killed, a system loaded, and a macro
+    /// with `&body` sent from a buffer indenting its uses as a body.
+    #[test]
+    fn the_small_ones_each_answer() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-tools-{}", std::process::id()));
+        let sys = dir.join("toolsys");
+        std::fs::create_dir_all(&sys).unwrap();
+        std::fs::write(sys.join("toolsys.asd"), "(asdf:defsystem \"toolsys\" :components ((:file \"toolsys\")))\n").unwrap();
+        std::fs::write(sys.join("toolsys.lisp"), "(defpackage :toolsys (:use :cl) (:export #:looping))\n(in-package :toolsys)\n(defmacro looping ((n) &body body) `(dotimes (i ,n) ,@body))\n").unwrap();
+        let file = dir.join("tools.lisp");
+        std::fs::write(&file, "(defmacro repeating ((n) &body body) `(dotimes (i ,n) ,@body))\n(defun sq (x) (* x x))\n").unwrap();
+        let open = format!("(open-path \"{}\")", file.to_string_lossy().replace('\\', "/"));
+        s.call(&open);
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f) (%editor-set-vi 0)");
+        // A use of REPEATING before SBCL knows it: a call, its arguments
+        // lined up under the first.
+        s.call("(%editor-act 1 \"buffer-end\") (%editor-act 1 \"paste\" \"(repeating (3)\nfoo)\")");
+        let indent_of_last = |s: &mut super::super::standalone::Session| {
+            s.call("(%editor-act 1 \"buffer-end\") (%editor-act 1 \"home\") (%editor-act 1 \"indent\")");
+            let text = s.eval_to_string("(%editor-text 1)").unwrap();
+            let last = text.trim_end_matches('"').rsplit("\\n").next().unwrap_or("").to_string();
+            last.len() - last.trim_start().len()
+        };
+        assert_eq!(indent_of_last(&mut s), 11, "under (3), as a call");
+        s.call("(%editor-goto-line 1 0) (eval-defun)");
+        assert!(s.settle(30.0), "the defmacro");
+        assert_eq!(indent_of_last(&mut s), 2, "a body, now SBCL says it takes one");
+        s.call("(%editor-goto-line 1 1) (eval-defun)");
+        assert!(s.settle(30.0), "the defun");
+        // Macroexpand once, and fully.
+        let once = s.eval_to_string("(lisp-macroexpand #f \"(repeating (3) (print 1))\")").unwrap();
+        assert!(once.contains("DOTIMES"), "{once}");
+        let all = s.eval_to_string("(lisp-macroexpand #t \"(repeating (3) (print 1))\")").unwrap();
+        assert!(!all.contains("DOTIMES") && (all.contains("TAGBODY") || all.contains("BLOCK")), "{all}");
+        // Disassemble, apropos, describe.
+        let dis = s.eval_to_string("(lisp-disassemble \"sq\")").unwrap();
+        assert!(dis.to_lowercase().contains("disassembly") || dis.contains("; Size:"), "{dis}");
+        let n = s.eval_to_string("(lisp-apropos \"REPEATING\")").unwrap();
+        assert!(n.parse::<u32>().unwrap() >= 1, "apropos found {n}");
+        let d = s.eval_to_string("(lisp-describe-full \"sq\")").unwrap();
+        assert!(d.contains("SQ") && d.to_lowercase().contains("function"), "{d}");
+        // Trace on: a call says itself in the REPL; off again.
+        let on = s.eval_to_string("(lisp-toggle-trace \"sq\")").unwrap();
+        assert!(on.contains("traced"), "{on}");
+        // The pages took the pane: sends go by the buffer, so back to it.
+        s.call(&open);
+        s.call("(%pane-clear 2) (%editor-goto-line 1 1) (editor-send \"(sq 3)\" \"sexp\")");
+        assert!(s.settle(30.0), "the traced call");
+        assert!(transcript().iter().any(|l| l.contains("(SQ 3)")), "the trace: {:?}", transcript());
+        let off = s.eval_to_string("(lisp-toggle-trace \"sq\")").unwrap();
+        assert!(off.contains("untraced"), "{off}");
+        // Threads: one started, listed, killed.
+        s.call(&open);
+        s.call("(editor-send \"(sb-thread:make-thread (lambda () (sleep 100)) :name \\\"sleeper\\\")\" \"sexp\")");
+        assert!(s.settle(30.0), "the sleeper");
+        s.call("(lisp-threads)");
+        let at = s.eval_to_string("(let loop ((rs *lisp-threads*) (i 0)) (cond ((null? rs) #f) ((equal? (cadr (car rs)) \"sleeper\") i) (else (loop (cdr rs) (+ i 1)))))").unwrap();
+        assert!(at.parse::<u32>().is_ok(), "the sleeper is listed: {}", s.eval_to_string("*lisp-threads*").unwrap());
+        s.call(&format!("(lisp-kill-thread {at})"));
+        std::thread::sleep(Duration::from_millis(300));
+        s.call("(lisp-threads)");
+        assert!(!s.eval_to_string("*lisp-threads*").unwrap().contains("sleeper"), "killed");
+        // A system loaded: its package is there, and its body macro indents.
+        let reg = format!("(push #p\\\"{}/\\\" asdf:*central-registry*)", sys.to_string_lossy().replace('\\', "/"));
+        s.call(&open);
+        s.call(&format!("(editor-send \"{reg}\" \"sexp\")"));
+        assert!(s.settle(30.0), "the registry");
+        s.call("(%pane-clear 2) (lisp-load-system \"toolsys\")");
+        assert!(s.settle(60.0), "the system loads");
+        assert!(transcript().iter().any(|l| l == "=> T"), "{:?}", transcript());
+        s.call(&open);
+        s.call("(%editor-act 1 \"buffer-end\") (%editor-act 1 \"paste\" \"\n(looping (3)\nbar)\")");
+        assert_eq!(indent_of_last(&mut s), 2, "the system's LOOPING takes a body too");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The inspector (swank-plan W6): a list holding a string and a hash
     /// table -- into the string, back, into the table; a CLOS object's
     /// slots; a 10,000-element vector arrives a page at a time.
@@ -2221,7 +2306,7 @@ mod sbcl_tests {
         }
         crate::app::resize(800, 600, 1.0);
         let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
-        let dir = std::env::temp_dir().join(format!("edit-lisp-xref-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("edit-lisp-who-calls-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("xref.lisp");
         std::fs::write(&file, "(defun leaf (x) (* x x))\n(defun caller (y)\n  (+ 1 (leaf y)))\n").unwrap();

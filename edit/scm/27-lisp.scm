@@ -334,7 +334,7 @@ error, and a REPL line whole when its brackets close."
                                            (if (string-contains src (lisp-string (cdr s))) s (loop))))))))
                       ((backend-op base :eval-async)
                        src
-                       (lambda (r) (k r) (sbcl-heard! r) (set! *lisp-hints-last* (cons #f '())) (when sent (lisp-warned! sent r)))))))
+                       (lambda (r) (k r) (sbcl-heard! r) (set! *lisp-hints-last* (cons #f '())) (when sent (lisp-warned! sent r) (lisp-after-send! (cdr sent) r)))))))
             (cons :complete
                   (lambda (prefix)
                     (let ((names (lisp-ask conn (lisp-call "complete-in" (lisp-ask-package) prefix))))

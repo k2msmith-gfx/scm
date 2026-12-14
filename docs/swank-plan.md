@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger), W5 (finding things) and W6 (the inspector) are built; W7 onwards is not. Kevin took D1–D3 as
+Swank comes from), W3 (SBCL over Swank: parity, D2, the sends) W4 (the debugger), W5 (finding things), W6 (the inspector) and W7 (the small ones) are built; W8 onwards is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -495,6 +495,29 @@ once (SLIME answers when its inspector closes). Text that markdown would
 read as markup is put in a code span; a link's brackets become ⁅ ⁆.
 
 Test: `the_inspector_goes_into_parts_and_back_and_pages_a_long_vector`.
+
+## W7 as built (2026-12-13)
+
+`34-lisp-tools.scm`, SLIME's keys: C-c RET macroexpands the form at the
+point once and C-c M-m fully (`*macroexpansion*`); C-c M-d disassembles;
+C-c C-d a is apropos with each name's kinds and docs; C-c C-d f is SBCL's
+whole describe; C-c C-t traces or untraces, the calls said in the REPL;
+`M-x lisp-threads` lists the image's threads, RET on one's [kill] kills it;
+`M-x lisp-load-system` loads an ASDF system (the nearest `.asd` offered),
+its output and any break as a send's.
+
+**The indenter learns `&body`.** Swank tells Emacs which macros take a
+body (`symbol-indentation`); edit's indenter (`language/lisp.rs`) keeps a
+table of such names, filled by `%lisp-body-form`. After a send that holds a
+`defmacro`, `edit-serve::body-macros` names those of its macros with
+`&body`; after a system loads, `all-body-macros` names every one in the
+image's own packages. Their uses then indent two in, as `when` does, where
+before they lined up as a call's arguments. The names are kept without a
+package: two packages' macros of one name indent alike, as they would in
+Emacs with one `common-lisp-indent-function` property per symbol name.
+
+Test: `the_small_ones_each_answer`, one check each, the indent before and
+after the macro is sent and of a loaded system's macro.
 
 ## Stages
 

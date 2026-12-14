@@ -330,10 +330,31 @@ fn head_of(t: &Tokens, open: usize) -> Option<String> {
     })
 }
 
+/// Macros the running Lisp says take a body (`&body` in their lambda list),
+/// by name without its package, lower case: what Swank would tell Emacs's
+/// indenter (swank-plan W7). Set through `%lisp-body-form`.
+static BODY_MACROS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+/// Say that the macro NAME takes a body: its uses indent as body forms.
+pub fn add_body_macro(name: &str) {
+    let bare = name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase();
+    let mut set = BODY_MACROS.lock().unwrap_or_else(|e| e.into_inner());
+    if !bare.is_empty() && !set.contains(&bare) {
+        set.push(bare);
+    }
+}
+
+fn body_macro(head: &str) -> bool {
+    let bare = head.rsplit(':').next().unwrap_or(head);
+    BODY_MACROS.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|m| m == bare)
+}
+
 /// A form whose body indents two in, as Emacs's Common Lisp indentation
-/// has it: definitions, binding forms, the `with-` macros.
+/// has it: definitions, binding forms, the `with-` macros, and a macro the
+/// running Lisp says takes a body.
 fn body_form(head: &str) -> bool {
-    head.starts_with("def") && head != "default"
+    body_macro(head)
+        || head.starts_with("def") && head != "default"
         || head.starts_with("with-")
         || head.starts_with("do-")
         || matches!(
