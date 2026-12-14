@@ -1315,6 +1315,29 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         assert_eq!(crate::textpane::input(app::MINIBUFFER).0, "ab");
         s.key("C-g");
         assert_eq!(app::typing(), Some(app::EDITOR), "C-g aborted the prompt");
+        // RET on a completion row runs the command: ONE RET, not one to take
+        // the row and a second to run it (k2, 2026-12-14). TAB takes the row
+        // and stays, so arguments can follow.
+        s.eval_to_string("(define m-x-ran 0) (define (m-x-probe-command) (set! m-x-ran (+ m-x-ran 1)))").unwrap();
+        s.key("M-x");
+        for c in "m-x-probe-comm".chars() {
+            s.text(&c.to_string());
+        }
+        s.key("tab");
+        assert_eq!(s.eval_to_string("(and (%edit :comp) #t)").unwrap(), "#t", "TAB opened the menu");
+        s.key("return");
+        assert_eq!(s.eval_to_string("m-x-ran").unwrap(), "1", "one RET took the row and ran it");
+        assert_eq!(app::typing(), Some(app::EDITOR), "and the prompt closed");
+        s.key("M-x");
+        for c in "m-x-probe-comm".chars() {
+            s.text(&c.to_string());
+        }
+        s.key("tab");
+        s.key("tab");
+        assert_eq!(crate::textpane::input(app::MINIBUFFER).0, "m-x-probe-command");
+        assert_eq!(s.eval_to_string("m-x-ran").unwrap(), "1", "TAB took the row without running it");
+        s.key("return");
+        assert_eq!(s.eval_to_string("m-x-ran").unwrap(), "2");
         // C-x C-f prompts in the minibuffer; Escape gives the keyboard back.
         s.key("C-x");
         s.key("C-f");

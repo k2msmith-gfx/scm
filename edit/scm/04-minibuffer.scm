@@ -460,10 +460,24 @@
     (if (and (%comp :files) (files-lcp)) #f (comp-accept))
     (comp-open (if (in-string?) :files (or (%edit :source) :symbols)) #f)))
 
+(define (edit-submit)
+  (let ((f (%edit :on-submit))) (when f (f (%edit :text)))))
+
 (define (edit-return)
+  "RET: submit the line. With the completion menu up it takes the row, and
+  in the MINIBUFFER that also submits, as Emacs's M-x and find-file do: RET
+  on a command's row runs it (k2, 2026-12-14: it took two RETs). TAB still
+  takes a row and stays, for arguments after a command's name. A directory
+  row descends rather than submits, and so does a row whose prompt completes
+  symbols inside an expression (M-:) or an @ path in a line: there the
+  line goes on."
   (if (%edit :comp)
-    (comp-accept)
-    (let ((f (%edit :on-submit))) (when f (f (%edit :text))))))
+    (let ((submits (and (equal? (%edit :pane) (mini-id))
+                        (not (%comp :at))
+                        (not (memq (%edit :source) '(#f :symbols :plain))))))
+      (comp-accept)
+      (when (and submits *edit* (not (%edit :comp))) (edit-submit)))
+    (edit-submit)))
 
 (define (edit-paste)
   "Insert the system clipboard at the cursor, newlines becoming spaces —
