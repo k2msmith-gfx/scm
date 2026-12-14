@@ -623,6 +623,19 @@ forms.
   - and a film's `C-h e` typed at the REPL during a break is the REPL's `e`
     (its own break key): the film goes to the file first. Not a bug, but
     worth knowing.
+- **The whole-editor tour**, `edit/tools/film_tour.py OUT.mp4` (about five
+  minutes; the real claude, rust-analyzer, scm and SBCL). It found two
+  more, fixed with tests:
+  - **a file's package from its first line was CL-USER**: the point above
+    the file's `(in-package …)` read in CL-USER, so `C-c I` on `*square*`
+    from the top of shapes.lisp could not find it. SLIME looks below when
+    nothing is above (`slime-find-buffer-package`); edit does now;
+  - the file tree had no way to **load a file into its image**: `l`, and
+    "load into the image" in the tree's menu, open the file and run it
+    whole in its language's image (`files-load`, `17-files.scm`).
+  - Not fixed, noted: after `C-s … RET` the match stays selected, and a
+    motion (`C-e`, `end`) stretches the selection, so typing replaces the
+    line; Emacs's isearch leaves no active region. `C-g C-g` drops it.
 
 ## Stages
 
