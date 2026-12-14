@@ -2154,6 +2154,106 @@ mod sbcl_tests {
         close(c);
     }
 
+    /// D2 and SLIME's sends (swank-plan W3): C-M-x compiles a def-form as
+    /// SLIME's C-c C-c does -- so Swank knows the file it came from -- and
+    /// evaluates anything else; C-c C-c compiles; the compiler's notes mark
+    /// their form; C-c C-p pretty-prints; C-u C-x C-e inserts the value;
+    /// C-c C-u undefines.
+    #[test]
+    fn c_m_x_compiles_a_definition_and_the_slime_sends_work() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-d2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("d2.lisp");
+        std::fs::write(&file, "(defun twice (x) (* 2 x))\n(defun bad () (nope-qq 1))\n(+ 1 2)\n'(alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron pi rho sigma)\n(twice 21)\n").unwrap();
+        let path = file.to_string_lossy().replace('\\', "/");
+        s.call(&format!("(open-path \"{path}\")"));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f)");
+        let sent = |s: &mut super::super::standalone::Session, call: &str| {
+            s.call("(%pane-clear 2)");
+            s.call(call);
+            assert!(s.settle(30.0), "SBCL answers {call}");
+        };
+        let has = |want: &str| transcript().iter().any(|l| l.starts_with(want));
+        // C-M-x on a defun: compiled, its name the value, and Swank knows
+        // where it is -- the file, which an evaluated defun never says.
+        sent(&mut s, "(%editor-goto-line 1 0) (eval-defun)");
+        assert!(has("=> TWICE"), "{:?}", transcript());
+        let at = s.eval_to_string("(*show-value* (swank-ask (sbcl-conn) \"(swank:find-definitions-for-emacs \\\"twice\\\")\" \"COMMON-LISP-USER\"))").unwrap();
+        assert!(at.contains("d2.lisp"), "Swank's definition of TWICE: {at}");
+        // A compiler note marks its form.
+        sent(&mut s, "(%editor-goto-line 1 1) (eval-defun)");
+        let marks = s.eval_to_string("(map (lambda (d) (list (car d) (caddr d))) (%editor-diagnostics 1))").unwrap();
+        assert!(marks.contains("(1 ") && marks.contains("undefined function"), "{marks} {:?}", transcript());
+        // C-M-x on anything else evaluates it; C-c C-c compiles it.
+        sent(&mut s, "(%editor-goto-line 1 2) (eval-defun)");
+        assert!(has("=> 3"), "{:?}", transcript());
+        sent(&mut s, "(%editor-goto-line 1 0) (lisp-compile-defun)");
+        assert!(has(";; compile: ") && has("=> TWICE"), "{:?}", transcript());
+        // C-c C-p: the value pretty-printed, over more than one line.
+        sent(&mut s, "(%editor-goto-line 1 3) (%editor-act 1 \"end\") (lisp-pprint-eval)");
+        let t = transcript();
+        let at = t.iter().position(|l| l.starts_with("=> (ALPHA")).unwrap_or_else(|| panic!("{t:?}"));
+        assert!(t.get(at + 1).is_some_and(|l| l.contains("SIGMA") || l.trim_start().starts_with("ZETA") || !l.starts_with(";;")), "{t:?}");
+        // C-u C-x C-e: the value inserted after the expression.
+        s.call("(%editor-goto-line 1 4) (%editor-act 1 \"end\")");
+        let said = s.eval_to_string("(lisp-eval-and-insert)");
+        assert!(s.settle(30.0), "{said:?}");
+        let text = s.eval_to_string("(%editor-text 1)").unwrap();
+        assert!(text.contains("(twice 21) 42"), "{text} {:?} {:?}", transcript(), crate::textpane::lines(crate::app::MINIBUFFER).last());
+        // C-c C-u: TWICE is undefined.
+        s.call("(%editor-goto-line 1 0)");
+        for _ in 0..8 {
+            s.call("(%editor-act 1 \"right\")");
+        }
+        s.call("(lisp-undefine-function)");
+        let fb = s.eval_to_string("(swank-ask (sbcl-conn) \"(cl:fboundp (cl:quote cl-user::twice))\")").unwrap();
+        assert_eq!(fb, "()", "TWICE is gone");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Over Swank the editor's questions run on a worker of their own, so
+    /// TAB completes while a send runs (swank-plan W3): over `serve.lisp`
+    /// it had to wait for the send, and a `(sleep 30)` meant no TAB.
+    #[test]
+    fn tab_completes_while_a_send_runs() {
+        if !sbcl_on_path() {
+            eprintln!("sbcl is not on the PATH: skipped");
+            return;
+        }
+        crate::app::resize(800, 600, 1.0);
+        let mut s = super::super::standalone::Session::boot(None, &[]).expect("boot");
+        let dir = std::env::temp_dir().join(format!("edit-lisp-tab-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("busy.lisp");
+        std::fs::write(&file, "(defun quadruple (x) (* 4 x))\n(sleep 30)\n").unwrap();
+        s.call(&format!("(open-path \"{}\")", file.to_string_lossy().replace('\\', "/")));
+        s.call("(set! *sbcl-init* #f) (set! *sbcl-read-check* #f)");
+        s.call("(%editor-goto-line 1 0) (eval-defun)");
+        assert!(s.settle(30.0), "the defun");
+        s.call("(%editor-goto-line 1 1) (eval-defun)");
+        assert_eq!(s.eval_to_string("(sbcl-sends-running)").unwrap(), "1", "the sleep runs");
+        let t0 = std::time::Instant::now();
+        s.call("(repl)");
+        for c in "quadr".chars() {
+            s.text(&c.to_string());
+        }
+        s.key("tab");
+        let done = s.eval_to_string("(%edit :text)").unwrap();
+        let comp = s.eval_to_string("(and (%edit :comp) (member \"quadruple\" (%comp :cands)) #t)").unwrap();
+        assert!(done == "\"quadruple\"" || comp == "#t", "TAB completed during the send: {done} {comp}");
+        assert!(t0.elapsed() < Duration::from_secs(5), "and at once: {:?}", t0.elapsed());
+        assert_eq!(s.eval_to_string("(sbcl-sends-running)").unwrap(), "1", "the sleep still runs");
+        s.call("(remote-stop)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A runaway send from a buffer is not hidden (2026-12-12: an endless
     /// insertion-sort was the first send, SBCL's "running at" was the last
     /// echo, and every send after it waited with nothing said): the first

@@ -1,7 +1,7 @@
 # Swank in `edit` — plan, 2026-12-13
 
 **IN PROGRESS.** W0 (the measurements), W1 (the client) and W2 (where
-Swank comes from) are built, and W3's first half (parity); the rest of W3 onwards is not. Kevin took D1–D3 as
+Swank comes from) and W3 (SBCL over Swank: parity, D2, the sends) are built; W4 onwards is not. Kevin took D1–D3 as
 recommended (2026-12-13) and kept `C-c C-b` as eval-buffer (below).
 
 Kevin, 2026-12-13: *"we have been adding interactive sbcl functionality to
@@ -390,6 +390,37 @@ above, and the TAB-during-a-send test.
   `()`, not `NIL`.
 - `EDIT_SWANK_TRACE=FILE` appends every message to and from Swank to FILE:
   each of the faults above was read off one.
+
+## W3 as built, second half: D2 and the sends (2026-12-13)
+
+W3 is done. Its new thing works: **TAB completes while a `(sleep 30)` send
+runs** (`tab_completes_while_a_send_runs`, which fails against
+`serve.lisp`).
+
+- **D2.** `edit-serve:send` takes a MODE and the buffer's file: `defs`
+  (C-M-x) compiles a form whose head begins `def` and evaluates anything
+  else; `compile` always compiles; `pprint` pretty-prints. Compiling is
+  Swank's own `swank-compile-string`, so Swank knows a definition's file
+  (`find-definitions-for-emacs` names it), and each compiler condition
+  becomes an L6 warning at its offset. The value of a compile is the name
+  defined (`=> TWICE`), as an evaluated defun's was. One trap: Swank
+  re-signals a warning outwards *before* making its condition, so send's
+  own warning handler must decline while compiling, or nothing is said.
+  The compiler's account of its temporary file is kept out of the
+  transcript.
+- **The sends**, in 27-lisp: C-c C-c compiles in a Lisp buffer (eval-defun
+  elsewhere), C-c M-c the region, C-c C-k the buffer compiled and loaded,
+  C-c M-k the saved file to a fasl, C-c C-p pretty-printed, C-u C-x C-e
+  the value inserted (as a paste: one undo, any vi mode), C-c : from the
+  minibuffer, C-c E a value edited (`value-for-editing`), C-c C-u undefine.
+  C-c C-b stays eval-buffer and evaluates (values shown), not a compile.
+  Key names are physical: C-c : is `C-c S-;`, C-c E is `C-c S-e`.
+- Test: `c_m_x_compiles_a_definition_and_the_slime_sends_work` (D2, the
+  note's mark, C-c C-c, C-c C-p, C-u C-x C-e, C-c C-u). C-c E, C-c :,
+  C-c M-c, C-c C-k and C-c M-k are loaded and bound but not driven by a
+  test.
+- Gates: `cargo test -p edit` (239) twice, the harness 25 drawn runs in a
+  row, clippy clean.
 
 ## Stages
 

@@ -543,6 +543,10 @@ a buffer's symbols print as that buffer would write them.")
 
 ;;; ---- a buffer's send, through Swank (docs/swank-plan.md, W3) --------------
 
+(defvar *compiling* nil
+  "True while COMPILE-TEXT runs: the compiler's warnings come as Swank's
+compiler conditions then, with where in the text, and are said once.")
+
 (defvar *eval-lock* (sb-thread:make-mutex :name "edit-serve evaluation")
   "Held while code of the user's runs -- a send, a REPL line -- and while
 READ-CHECK reads. The read check locks every package (KEYWORD too) as it
@@ -556,7 +560,7 @@ a line typed in a send's break runs on the same thread.")
   (sb-thread:with-recursive-lock (*eval-lock*)
     (funcall (find-symbol "REPL-EVAL" "SWANK-REPL") string)))
 
-(defun send (package code)
+(defun send (package code &optional (mode "eval") filename)
   "A buffer's send, as a Swank request evaluates it -- `(edit-serve:send
 \"PKG\" \"…\")` on the REPL's thread: CODE's forms in order in PACKAGE (CL-USER,
 saying so, when it does not exist), the last one's values printed as that
@@ -564,11 +568,17 @@ package writes them. The compiler's warnings are said in the output and
 returned with where each one's form begins in CODE (L6). An error is left
 to Swank's debugger, which serves it as a break; text that does not read
 answers (:read-error MESSAGE) and breaks nothing. Answers (:ok VALUES-TEXT
-WARNINGS WARNING-AT PACKAGE)."
-  (sb-thread:with-recursive-lock (*eval-lock*)
-    (send-locked package code)))
+WARNINGS WARNING-AT PACKAGE).
 
-(defun send-locked (package code)
+MODE is how (swank-plan D2): \"eval\" evaluates each form; \"defs\" (C-M-x)
+compiles a form whose head begins DEF, as SLIME's C-c C-c, and evaluates
+anything else; \"compile\" compiles the text as a file is compiled and loads
+it (C-c C-c, C-c M-c, C-c C-k); \"pprint\" evaluates and pretty-prints the
+values (C-c C-p). FILENAME is the buffer's file, for what is compiled."
+  (sb-thread:with-recursive-lock (*eval-lock*)
+    (send-locked package code mode filename)))
+
+(defun send-locked (package code &optional (mode "eval") filename)
   (multiple-value-bind (pkg note) (package-named package)
     (when note (format t "; ~a~%" note))
     (let* ((*warnings* '())
@@ -580,13 +590,19 @@ WARNINGS WARNING-AT PACKAGE)."
                (handler-bind ((sb-kernel:redefinition-warning #'muffle-warning)
                               (warning
                                 (lambda (w)
-                                  (let ((line (format nil "; ~a: ~a"
+                                  ;; Compiling, Swank's own conditions say it,
+                                  ;; and it must not be muffled here: Swank
+                                  ;; signals it outwards before it makes one.
+                                  (unless *compiling*
+                                   (let ((line (format nil "; ~a: ~a"
                                                       (if (typep w 'style-warning) "style-warning" "warning")
                                                       (message-of w))))
                                     (push (cons line *form-start*) *warnings*)
                                     (format t "~a~%" line))
-                                  (muffle-warning w))))
-                 (list :values (eval-forms code)))
+                                   (muffle-warning w)))))
+                 (if (compiles-p mode code)
+                     (compile-text code filename)
+                     (list :values (eval-forms code))))
                ;; Each send can be given up on its own, as serve.lisp's
                ;; break offered (L7): Swank's own abort goes to its top.
                (abort ()
@@ -595,11 +611,90 @@ WARNINGS WARNING-AT PACKAGE)."
       (finish-output)
       (let ((warnings (reverse *warnings*)))
         (case (first result)
-          (:values (list :ok (values-text (second result)) (mapcar #'car warnings) (mapcar #'cdr warnings)
+          (:values (list :ok (if (equal mode "pprint") (pprinted-text (second result)) (values-text (second result)))
+                         (mapcar #'car warnings) (mapcar #'cdr warnings)
                          (shortest-name *package*)))
+          (:compiled (list :ok (if (second result)
+                                   (values-text (third result))
+                                   "; compilation failed")
+                           (mapcar #'car warnings) (mapcar #'cdr warnings)
+                           (shortest-name *package*)))
           (:aborted (list :aborted))
           ;; eval-forms' FAILED: the text did not read.
           (t (list :read-error (second result))))))))
+
+(defun head-name (code)
+  "The name at the head of CODE's first form, upcased and without its
+package (`cl:defun` is DEFUN), or NIL: read off the text, interning nothing."
+  (let* ((i (skip-blank code 0))
+         (i (and (< i (length code)) (char= (char code i) #\() (1+ i))))
+    (when i
+      (let* ((end (or (position-if (lambda (c) (member c '(#\Space #\Tab #\Newline #\Return #\( #\) #\'))) code :start i)
+                      (length code)))
+             (token (subseq code i end))
+             (colon (position #\: token :from-end t)))
+        (string-upcase (if colon (subseq token (1+ colon)) token))))))
+
+(defun compiles-p (mode code)
+  (and (find-package "SWANK/BACKEND")
+       (or (equal mode "compile")
+           (and (equal mode "defs")
+                (let ((head (head-name code)))
+                  (and head (> (length head) 3) (string= "DEF" head :end2 3)))))))
+
+(defun swank-backend (name)
+  (symbol-function (find-symbol name "SWANK/BACKEND")))
+
+(defun note-offset (location)
+  "Where in the text compiled a Swank location (:location (:buffer B)
+(:offset START OFFSET) HINTS) is; 0 when it says nowhere."
+  (let ((pos (and (consp location) (third location))))
+    (if (and (consp pos) (eq (first pos) :offset) (integerp (third pos)))
+        (third pos)
+        0)))
+
+(defun defined-names (code)
+  "The names CODE's forms define, `(defun sq …)` is SQ: what a compile
+answers for a value, as an evaluated defun would."
+  (let ((in (make-string-input-stream code)) (names '()))
+    (ignore-errors
+      (loop
+        (let ((form (read in nil in)))
+          (when (eq form in) (return))
+          (when (and (consp form) (symbolp (first form))
+                     (let ((h (symbol-name (first form)))) (and (> (length h) 3) (string= "DEF" h :end2 3)))
+                     (consp (rest form)))
+            (push (second form) names)))))
+    (and names (list (first names)))))
+
+(defun compile-text (code filename)
+  "CODE compiled as SLIME compiles a buffer's text -- a file's compilation,
+then loaded -- each compiler condition said, and kept with where it is in
+CODE. Answers (:compiled OK NAMES)."
+  (let* ((type (find-symbol "COMPILER-CONDITION" "SWANK/BACKEND"))
+         (ok (let ((*compiling* t)
+                   ;; The compiler's own account of the temporary file it
+                   ;; writes is not the user's: its conditions are said below.
+                   (*compile-verbose* nil) (*compile-print* nil)
+                   (*error-output* (make-broadcast-stream)))
+               (handler-bind ((condition
+                                (lambda (c)
+                                  (when (typep c type)
+                                    (let ((line (format nil "; ~(~a~): ~a"
+                                                        (funcall (swank-backend "SEVERITY") c)
+                                                        (funcall (swank-backend "MESSAGE") c))))
+                                      (push (cons line (note-offset (funcall (swank-backend "LOCATION") c))) *warnings*)
+                                      (format t "~a~%" line))))))
+                 (funcall (swank-backend "SWANK-COMPILE-STRING") code
+                          :buffer "edit" :position 0
+                          :filename (and filename (plusp (length filename)) filename))))))
+    (list :compiled ok (and ok (defined-names code)))))
+
+(defun pprinted-text (values)
+  (let ((*package* (or *print-package* *package*)) (*print-pretty* t) (*print-right-margin* 80))
+    (if values
+        (format nil "~{~a~^~%~}" (mapcar (lambda (v) (string-trim '(#\Newline #\Space) (with-output-to-string (s) (pprint v s)))) values))
+        "; No values")))
 
 (defun evaluated (code)
   "CODE's first form read in CL-USER and evaluated: its value, as data. A
@@ -820,9 +915,11 @@ saying so."
         (values (find-package :cl-user)
                 (format nil "package ~a does not exist yet: read in CL-USER" name)))))
 
-(defun in (package code)
+(defun in (package code &optional mode filename)
   "Evaluate CODE's forms in PACKAGE: the last one's values, printed as that
-package would write them."
+package would write them. MODE and FILENAME are Swank's (SEND); this server
+evaluates."
+  (declare (ignore mode filename))
   (multiple-value-bind (pkg note) (package-named package)
     (when note (format t "; ~a~%" note))
     (setf *print-package* pkg)

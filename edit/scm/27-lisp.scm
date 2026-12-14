@@ -178,7 +178,21 @@ The one running stops first; M-x remote-stop stops it."
     ; Which file's forms these are, for the warnings said of them (L6).
     (let ((path (buffer-path (%editor-active-buffer (editor-pane-id)))))
       (when path (set! *lisp-sends* (append *lisp-sends* (list (cons path run))))))
-    (lisp-call "in" (if (member label '("buffer" "file")) (lisp-file-package) (lisp-buffer-package)) run)))
+    ; How SBCL takes it (swank-plan D2): edit-serve:send's MODE, and the
+    ; file, which what is compiled is said to come from.
+    (lisp-call "in"
+               (if (member label '("buffer" "file" "compile-buffer" "compile-file")) (lisp-file-package) (lisp-buffer-package))
+               run
+               (lisp-send-mode label)
+               (or (buffer-path (%editor-active-buffer (editor-pane-id))) ""))))
+
+(define (lisp-send-mode label)
+  ; C-M-x compiles a def-form and evaluates anything else (D2); C-c C-c,
+  ; C-c M-c and C-c C-k compile; C-c C-p pretty-prints; the rest evaluate.
+  (cond ((equal? label "defun") "defs")
+        ((member label '("compile" "compile-region" "compile-buffer")) "compile")
+        ((equal? label "pprint") "pprint")
+        (else "eval")))
 
 ; ── The compiler's warnings, marked at their forms (L6) ────────────────────
 ; What SBCL's compiler says of a form as it is sent — an undefined
@@ -580,3 +594,133 @@ starts. A .lisp, .lsp, .cl or .asd file is set so when opened."
   (and path (any (lambda (ext) (string-suffix? ext path)) '(".lisp" ".lsp" ".cl" ".asd"))))
 
 (add-language-detector! "lisp" lisp-text?)
+
+; ── The rest of SLIME's sends (docs/swank-plan.md, "The sends") ─────────────
+; C-M-x, C-x C-e, C-c C-r, C-c C-b and C-c C-l are 08-sends' for every
+; language; what a Lisp buffer adds is here. Compiling is Swank's own
+; (`swank-compile-string`, as SLIME's C-c C-c), so over `serve.lisp` these
+; evaluate instead.
+
+(define (lisp-buffer-active?)
+  (let* ((eid (editor-pane-id)) (l (%buffer-language eid (%editor-active-buffer eid))))
+    (and l (equal? (%text l) "lisp"))))
+
+(define (lisp-span which)
+  ; The top-level form at the point (top) or the expression before it
+  ; (before), as (start end) in the text, or #f.
+  (let ((text (%editor-text (editor-pane-id))))
+    (if (eq? which 'top)
+        (editor-topform-at text (editor-point text))
+        (editor-form-before text (editor-point text)))))
+
+(define (lisp-send-span which label)
+  (let ((text (%editor-text (editor-pane-id))) (span (lisp-span which)))
+    (if span
+        (eval-owning (substring text (car span) (cadr span)) (car span) label)
+        (echo (if (eq? which 'top) "no top-level form at point" "no expression before point")))))
+
+(define (lisp-compile-defun)
+  "Compile the top-level form at the point and load it -- SLIME's C-c C-c.
+  The compiler's notes mark the form (M-g n goes to them); its value is
+  the name it defines."
+  (lisp-send-span 'top "compile"))
+
+(define (lisp-compile-region)
+  "Compile the selected text and load it -- C-c M-c."
+  (let ((sel (%editor-act (editor-pane-id) "copy")))
+    (if sel
+        (let ((at (selection-start (%editor-text (editor-pane-id)) sel)))
+          (if at (eval-owning sel at "compile-region") (editor-send sel "compile-region")))
+        (echo "no selection"))))
+
+(define (lisp-compile-and-load-buffer)
+  "Compile this buffer's text as its file would be compiled, and load it --
+  C-c C-k. Unsaved edits included: what is compiled is what you see."
+  (*before-run-file*)
+  (eval-owning (%editor-text (editor-pane-id)) 0 "compile-buffer"))
+
+(define (lisp-compile-file-only)
+  "Compile this buffer's file to a fasl beside it, and load nothing --
+  C-c M-k. The file as saved: say so if the buffer has changes."
+  (let* ((eid (editor-pane-id)) (path (buffer-path (%editor-active-buffer eid))))
+    (cond ((not path) (echo "this buffer has no file to compile"))
+          ((positive? (%editor-dirty? eid)) (echo "the buffer has unsaved changes: C-x C-s, then C-c M-k"))
+          (else (editor-send (string-append "(cl:compile-file " (lisp-string path) ")") "compile-file")))))
+
+(define (lisp-pprint-eval)
+  "Evaluate the expression before the point and pretty-print its value
+  into the REPL -- C-c C-p."
+  (lisp-send-span 'before "pprint"))
+
+(define (lisp-eval-expression)
+  "Evaluate an expression typed in the minibuffer, in the buffer's package
+  at the point -- C-c :."
+  (read-minibuffer "Eval (Lisp): " (lambda (text) (editor-send text "sexp"))))
+
+(define (lisp-eval-and-insert)
+  "Evaluate the expression before the point and insert its value there --
+  C-u C-x C-e."
+  (let* ((buf (%editor-active-buffer (editor-pane-id)))
+         (text (%editor-text (editor-pane-id)))
+         (span (lisp-span 'before))
+         (wrap (hash-table-ref/default *language-send-wrap* "lisp" #f))
+         (backend (backend-of buf))
+         (eval-async (backend-op backend :eval-async)))
+    (cond ((not span) (echo "no expression before point"))
+          ((not eval-async) (echo "no Lisp to evaluate it in"))
+          (else
+            (eval-async (wrap (substring text (car span) (cadr span)) "sexp")
+                        (lambda (r)
+                          (if (eq? (%alist-ref r :status #f) 'ok)
+                              (%editor-act (editor-pane-id) "paste" (string-append " " (%alist-ref r :value "")))
+                              (echo "error: " (%alist-ref r :message "")))))))))
+
+(define (lisp-swank-question what form k)
+  ; FORM asked of Swank in the buffer's package, (K value) with its answer.
+  (cond ((not (swank-server?)) (echo what " needs SBCL over Swank (*sbcl-server*)"))
+        ((not (sbcl-running?)) (echo "SBCL is not running: a send starts it"))
+        (else (k (swank-ask (sbcl-conn) form (lisp-buffer-package))))))
+
+(define (lisp-edit-value)
+  "Edit a variable's (or any place's) value in the minibuffer and set it --
+  C-c E. The value is shown as Lisp text; what you leave is evaluated."
+  (read-minibuffer "Edit value of: "
+    (lambda (place)
+      (lisp-swank-question "editing a value"
+        (string-append "(swank:value-for-editing " (lisp-string place) ")")
+        (lambda (v)
+          (if (string? v)
+              (read-minibuffer (string-append place " = ")
+                (lambda (new)
+                  (lisp-swank-question "editing a value"
+                    (string-append "(swank:commit-edited-value " (lisp-string place) " " (lisp-string new) ")")
+                    (lambda (ok) (echo place (if ok " set" " was not set")))))
+                #f v)
+              (echo "no value for " place)))))))
+
+(define (lisp-undefine-function)
+  "Undefine the function named at the point -- C-c C-u."
+  (let* ((tp (editor-text+point))
+         (name (editor-token-around (car tp) (cadr tp))))
+    (if (string=? name "")
+        (echo "no name at point")
+        (lisp-swank-question "undefining" (string-append "(swank:undefine-function " (lisp-string name) ")")
+          (lambda (said) (echo (if (string? said) said (string-append "could not undefine " name))))))))
+
+; C-c C-c compiles in a Lisp buffer (SLIME's) and stays eval-defun in any
+; other; the rest are Lisp's. Focus-guarded, as 08-sends' are.
+(define (lisp-key command)
+  (lambda () (if (and (editor-focused?) (lisp-buffer-active?)) (command) #f)))
+(bind-key "C-c C-c" (lambda () (if (editor-focused?) (if (lisp-buffer-active?) (lisp-compile-defun) (eval-defun)) #f)))
+(for-each (lambda (row)
+            (bind-key (car row) (lisp-key (cadr row)))
+            (hash-table-set! *editor-key-labels* (car row) (caddr row)))
+          (list (list "C-c M-c" lisp-compile-region "lisp-compile-region")
+                (list "C-c C-k" lisp-compile-and-load-buffer "lisp-compile-and-load-buffer")
+                (list "C-c M-k" lisp-compile-file-only "lisp-compile-file-only")
+                (list "C-c C-p" lisp-pprint-eval "lisp-pprint-eval")
+                (list "C-c S-;" lisp-eval-expression "lisp-eval-expression")
+                (list "C-u C-x C-e" lisp-eval-and-insert "lisp-eval-and-insert")
+                (list "C-c S-e" lisp-edit-value "lisp-edit-value")
+                (list "C-c C-u" lisp-undefine-function "lisp-undefine-function")))
+(hash-table-set! *editor-key-labels* "C-c C-c" "eval-defun, or lisp-compile-defun in a Lisp buffer")
