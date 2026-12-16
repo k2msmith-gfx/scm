@@ -264,8 +264,14 @@ tests rewritten against the Lisp one.
   depends on cl-ray, nor the modeler on the editor. scm keeps Scheme, and
   the Rust `edit`, frozen, until ray's Rust modeler is retired; this
   document moves to the new repository when it exists.
+- **Taken (Kevin, 2026-12-15): the names.** No hyphens — *"I don't
+  really like cl-ray or cl-edit or cl-gpu because you have to type '-'"*.
+  The new repository is **`deck`**; the toolkit is the system and package
+  **`deck`**; the editor is the system and package **`edit`** (its own
+  `edit.asd` in the `deck` repository). cl-ray keeps its name for now and
+  is renamed later — to `ray`, which no renderer is called, once the Rust
+  one has given the name up.
 - **Open:**
-  - the new repository's name, and its systems' names;
   - the SDL3 binding: left in cl-wgpu (`cl-wgpu/sdl3`) and depended on,
     or moved to the new repository with cl-wgpu depending on it;
   - the new repository private or public;
