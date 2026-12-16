@@ -18,7 +18,7 @@ No Rust is kept: the editing half of `cosmic-text` that `edit` uses is
 small, and what is left under it (a window, glyph shapes, a pseudo-
 terminal) is a little foreign code that SBCL already reaches through CFFI
 — `cl-gpu` has an SDL3 binding. The measurements say it will be fast
-enough. The one thing to settle before building is how glyphs are drawn.
+enough, and pure Lisp draws text the way `edit` draws it now (§4).
 
 The first version of this review recommended a Lisp shell over the Rust
 widget kept as a C library. **That is withdrawn.** It made sense for an
@@ -37,7 +37,7 @@ SBCL 2.6.9. The harness is not in the tree (a scratch crate and two
 | --- | --- | --- | --- |
 | buffer, cursor, selection, layout, undo records | `cosmic-text` | 11,805 | **written**: the buffer kernel (§2) |
 | shaping under it | `harfrust` | 32,537 | **dropped**: one monospace face, no fallback, as `edit` configures it now |
-| font tables, outlines, hinting, rasterizing | `skrifa`, `swash`, `zeno` | 69,083 | **the open question** (§4) |
+| font tables, outlines, hinting, rasterizing | `skrifa`, `swash`, `zeno` | 69,083 | `zpb-ttf` and `cl-vectors`, pure Lisp: drawn and compared (§4) |
 | vi's state machine | `modit` | 1,181 | written |
 | the terminal: VT emulation, pty | `alacritty_terminal`, `vte` | 15,883 | written, with libc's pty calls |
 | markdown parsing | `pulldown-cmark` | 13,321 | a library, or a parser for the subset the pages use |
@@ -169,28 +169,49 @@ floating-point kernels where cl-ray reached 1.03× of Rust
 (`cl-ray/docs/performance-history.md`). That belongs to the modeler's
 plan, and should be the first thing that plan measures.
 
-## 4. Glyphs: settle this first
+## 4. Glyphs: pure Lisp matches what `edit` draws now
 
-Every part of the toolkit draws text, so this choice is under all of it.
+**Drawn and compared 2026-12-15** (T0's first experiment). The premise of
+this section's first version was wrong: `edit`'s default text mode is
+`:smooth` — NO hinting, the pen on quarter pixels, coverage through a 0.65
+gamma (`text.rs`; Kevin's pick from the four-way comparison of
+2026-09-14, "at every scale he tried"). So hinting is not what there is
+to match, and FreeType buys nothing the default uses.
 
-| | how | quality | cost |
-| --- | --- | --- | --- |
-| pure Lisp | read the outlines, antialias them, no hinting | should be good on a retina screen (macOS does not hint either); softer than `edit` on a low-resolution monitor | no foreign code; the rasterizer is ours to tune |
-| FreeType | through CFFI | hinted, as now or close | one C library on every machine |
+The same four lines and the tab's label, three ways, at scale 1 and 2:
+[`glyphs-scale-1.png`](edit-sbcl-review/glyphs-scale-1.png),
+[`glyphs-scale-2.png`](edit-sbcl-review/glyphs-scale-2.png).
 
-Neither has been drawn and compared here; and which Common Lisp font
-libraries are in good order (zpb-ttf, cl-vectors) is from memory, not
-checked today. `edit`'s text was worked on for crispness (`text.rs`: the
-hinting and subpixel switches, the weight curve), so this is judged by
-eye, on both the Mac's screen and kevinixpc's monitor.
+- **A** — `edit` today, its default: the real editor pane, screenshotted.
+- **B** — pure Lisp: `zpb-ttf` reads the outlines, `cl-vectors`
+  antialiases them, the same recipe as `:smooth`
+  ([`glyphs.lisp`](edit-sbcl-review/glyphs.lisp), 110 lines, from
+  Quicklisp, no foreign code).
+- **C** — `edit`'s hinted mode (`:crisp`), for reference.
+
+To my eye A and B are the same text at both scales, in both faces
+(JetBrains Mono and IBM Plex Sans). **Kevin's eye decides**, on the Mac
+and on kevinixpc's monitor; view them at actual size.
+
+**One real difference: ligatures.** A draws `<>` as JetBrains Mono's
+ligature; B draws two characters. That is `cosmic-text`'s shaping, the
+one thing it does for the editor pane that the kernel of §2 would not.
+(`->`, `=>`, `!=`, `<=` are others.) Keeping them means reading the
+font's substitution table for ligatures alone — a small piece of
+shaping, not all of it; `zpb-ttf` does not read that table. Dropping
+them is the other answer. To decide.
+
+**A glyph costs 67 µs to rasterize** in Lisp at 13 px and 73 µs at 26
+(the 94 printable ASCII glyphs, 20 times over, nothing cached). With a
+cache keyed by glyph, size and quarter-pixel, as swash's is, that is paid
+once: about 25 ms for a face's ASCII at four positions.
 
 ## 5. Order of work
 
 **T0 — two experiments, before any plan.**
 
-1. *Glyphs.* One line of code and one label, drawn three ways side by
-   side — `edit` today, pure Lisp, FreeType — at scale 1 and 2. Kevin
-   picks.
+1. *Glyphs.* **Done, §4**: pure Lisp draws what `edit` draws. Left:
+   Kevin's eye on both screens, and whether ligatures are kept.
 2. *The loop.* An SDL3 window from SBCL showing a Lisp buffer of that
    12,745-line file through the chosen glyphs; a typed character
    inserted by a Lisp handler; §3's four timings taken again. A go if a
@@ -225,7 +246,7 @@ tests rewritten against the Lisp one.
 - **Taken (Kevin, 2026-12-15):** the Lisp editor replaces scm's `edit`;
   ray's modeler is ported to Lisp; one shared toolkit under both.
 - **Open:**
-  - glyphs — T0's first experiment;
+  - ligatures, kept or dropped (§4); and Kevin's eye on §4's pictures;
   - where the toolkit lives: its own repository, or in cl-ray's;
   - the editor in the modeler's image or its own. The toolkit makes it
     the same code either way; §3's full-collection figure is the reason
