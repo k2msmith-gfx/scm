@@ -192,14 +192,23 @@ the editor extended in the language being edited, from the image itself.
   load, each with its tests moved — the standalone's session tests are
   the specification, and there are a great many of them.
 
-**Two things this does not decide.**
+**Two things the review left open.**
 
-- *One editor or two.* If scm's `edit` goes on living, the widget library
-  serves two shells and every shell feature is written twice. If the Lisp
-  one replaces it, Scheme editing moves under a Lisp shell (the lexer and
-  indent are in the library, so that is cheap) but the things that run
-  scm IN the editor (warnings from scm's reader, the break pane) need scm
-  linked into the library, or dropped.
+- *One editor or two.* **DECIDED 2026-12-15 (Kevin): "the lisp editor
+  would replace scm's edit."** One shell, in Lisp. What follows from it:
+  - Scheme stays an EDITED language: its lexer and indent are in the
+    library, and a Scheme buffer sends to a separate `scm`, which is
+    already the default (`files_default_to_a_separate_scm`).
+  - What runs scm INSIDE the editor goes, or moves to that separate
+    process: the editor's own image as a Scheme backend
+    (`run-in-editor-image`), warnings from scm's reader (22-warnings,
+    `warn.rs`), the break pane (12-error-pane, `breaks.rs`). To settle in
+    the plan, feature by feature.
+  - The Scheme shell cannot be deleted the day the Lisp one works: ray's
+    Rust modeler loads it. It is frozen then, and goes when cl-ray's
+    modeler replaces that one.
+  - The library need not link scm at all, which removes the second
+    collector from the process.
 - *In the modeler's image, or beside it.* A makes either possible. §3's
   collector figures are the argument for beside it until cl-ray's boxed
   heap is measured with a real scene loaded.
