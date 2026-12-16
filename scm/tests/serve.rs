@@ -221,3 +221,40 @@ fn streamed_output_and_events_never_interleave() {
     pusher.join().unwrap();
     reader.join().unwrap();
 }
+
+#[test]
+fn requests_sent_together_are_each_answered() {
+    // A client may send several requests before reading an answer (`:id` is
+    // there so it can), and one read may bring them all. Each is answered, in
+    // order -- until 2026-12-16 only the first was, and the rest of that read
+    // was dropped. The last arrives in two pieces, split inside a string.
+    let mut session = Session::new().unwrap();
+    let server = Server::bind("127.0.0.1:0", session.interrupt_handle()).unwrap();
+    let (mut out, mut input) = connect(&server);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        while tx.send(line(&mut input)).is_ok() {}
+    });
+    let mut answers: Vec<String> = vec![];
+    let mut serve_until = |answers: &mut Vec<String>, n: usize| {
+        let start = Instant::now();
+        while answers.len() < n {
+            assert!(start.elapsed() < Duration::from_secs(10), "answered only {answers:?}");
+            server.serve_pending(&mut session, |_, _| {});
+            while let Ok(a) = rx.try_recv() {
+                answers.push(a);
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    out.write_all(b"(:op eval :id 1 :code \"(define x 6)\")\n(:op eval :id 2 :code \"(* x 7)\") (:op complete :id 3 :prefix \"vector-r\")(:op eval :id 4 :code \"(string-append \\\"a").unwrap();
+    out.flush().unwrap();
+    serve_until(&mut answers, 3);
+    out.write_all(b"b\\\")\")").unwrap();
+    out.flush().unwrap();
+    serve_until(&mut answers, 4);
+    assert!(answers[0].contains(":id 1 :status ok"), "{answers:?}");
+    assert!(answers[1].contains(":id 2") && answers[1].contains("\"42\""), "{answers:?}");
+    assert!(answers[2].contains(":id 3") && answers[2].contains("vector-ref"), "{answers:?}");
+    assert!(answers[3].contains(":id 4") && answers[3].contains("\\\"ab\\\""), "{answers:?}");
+}

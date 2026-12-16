@@ -32,7 +32,11 @@ cannot disagree:
 ## Requests
 
 A request is a form of `:key value` pairs. `:op` and `:id` are always present;
-`:id` is echoed back so a client may have several in flight. **An unknown key
+`:id` is echoed back so a client may have several in flight. They may be sent
+together, before any answer is read -- one read can bring several, or one and
+part of the next -- and each is answered, in order, on its connection. (Until
+2026-12-16 only the first of a read was; vel's client found it.
+`requests_sent_together_are_each_answered` in `scm/tests/serve.rs`.) **An unknown key
 is ignored**, so a newer client talking to an older server still works. `:op`
 and `:name` accept a symbol *or* a string, because an Emacs client writes
 `:op eval` and a Python one writes `:op "eval"`.

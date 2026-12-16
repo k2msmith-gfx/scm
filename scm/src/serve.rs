@@ -221,6 +221,33 @@ fn connection(conn: u64, mut stream: TcpStream, tx: mpsc::Sender<Job>, flag: Arc
     subs.lock().unwrap_or_else(|e| e.into_inner()).conns.retain(|(id, _)| *id != conn);
 }
 
+/// The request at the front of `buf`, taken off it once it is a whole datum;
+/// `None` until it is. What follows it stays for the next turn: a client may
+/// send several requests before reading an answer -- `:id` is there so it
+/// can -- and one read may bring them all, or the first and part of the
+/// next. Until 2026-12-16 the whole buffer went to `Request::parse`, which
+/// read the first and dropped the rest, so every request after it in the
+/// same read went unanswered; and a whole request followed by part of the
+/// next waited for the next to finish. Text that cannot be read at all is
+/// taken whole, for `Request::parse` to call malformed.
+fn take_datum(buf: &mut String) -> Option<String> {
+    // A scratch engine, as `parse_status` uses: a question about the text.
+    let mut scratch = crate::Engine::new();
+    let mut reader = crate::Reader::new(buf);
+    match reader.read(&mut scratch) {
+        Ok(Some(_)) => {
+            // The reader counts characters; the buffer is indexed in bytes.
+            let end = buf.char_indices().nth(reader.consumed()).map_or(buf.len(), |(byte, _)| byte);
+            let text = buf[..end].to_string();
+            buf.drain(..end);
+            Some(text)
+        }
+        // Only blanks and comments so far, or a datum not finished.
+        Ok(None) | Err(crate::ReadError::Incomplete) => None,
+        Err(_) => Some(std::mem::take(buf)),
+    }
+}
+
 fn serve_connection(
     conn: u64,
     stream: &mut TcpStream,
@@ -236,19 +263,19 @@ fn serve_connection(
     // exactly the bytes it saw before S25.
     let mut streaming = false;
     loop {
-        // Framing IS the reader: read until what we have is a complete datum
-        // (plan §8 obligation 5, reused rather than reinvented).
-        while !matches!(crate::parse_status(&buf), crate::ParseStatus::Complete) || buf.trim().is_empty() {
-            if matches!(crate::parse_status(&buf), crate::ParseStatus::Invalid(_)) {
-                break;
+        // Framing IS the reader: read until the buffer starts with a complete
+        // datum (plan §8 obligation 5, reused rather than reinvented), and
+        // take only that one.
+        let text = loop {
+            if let Some(text) = take_datum(&mut buf) {
+                break text;
             }
             let n = match stream.read(&mut chunk) {
                 Ok(0) | Err(_) => return,
                 Ok(n) => n,
             };
             buf.push_str(&String::from_utf8_lossy(&chunk[..n]));
-        }
-        let text = std::mem::take(&mut buf);
+        };
         let response = match Request::parse(&text) {
             Err(why) => Response { id: 0, outcome: Outcome::Malformed(why) },
             Ok(req) => match req.op {
