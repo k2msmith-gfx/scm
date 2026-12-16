@@ -1,214 +1,235 @@
-# `edit` in SBCL — architecture review, 2026-12-15
+# A Lisp UI toolkit under the modeler and the editor — review, 2026-12-15
 
-**A REVIEW, nothing built.** Kevin: *"can we do an architecture review to
-look at a port of edit to sbcl. in this case the embedded language is lisp
-itself. My major concern is the editor crate that we use in rust and how
-much work it would be to reimplement that. Also performance. we would want
-it to be just as fast (from a user's perspective)."*
+**A REVIEW, nothing built.** It began as "what would porting `edit` to
+SBCL take" and was rewritten the same day around what Kevin decided as it
+went:
 
-**The short answer.** Port the SHELL to Lisp and keep the Rust widget
-underneath it as a C library. The Rust text stack is about 200,000 lines of
-other people's code, and it is the part with no Common Lisp equal; the part
-that is ours to port is about 8,000 lines of Scheme. `edit` was laid out for
-this: outside `scm_binding`, no file names the VM (`layering.rs` checks
-it), and the plan said why — *"a second extension language would be a
-second binding over the same widget, not a rewrite."* Done that way the
-drawing is the same code at the same speed, and the handlers get faster,
-not slower. A rewrite of the whole thing in Lisp is possible and would be
-fast enough, but it would look and behave worse for a long time.
+- *"the lisp editor would replace scm's edit"* — one editor, in Lisp;
+- *"we are porting ray's modeler to lisp; that includes all of the menus,
+  status, toolbars, view panes, pane layout, outliner etc."*;
+- *"so I would have a shared UI toolkit that supports all of the same UI
+  gizmos that modeler needs rather than replicate it."*
 
-Everything measured here was measured today on the M4 Pro, `edit` at
-`0ef6ad7`, SBCL 2.6.9. The harness is not in the tree (a scratch crate and
-two `.lisp` files); the numbers are repeatable from the descriptions.
+**The plan in one paragraph.** One UI toolkit in Common Lisp: the window,
+the framebuffer and its painters, text, pane layout, the input shell
+(keymaps, handlers, minibuffer, menus) and the common widgets. The modeler
+and the editor are both clients of it, and neither depends on the other.
+No Rust is kept: the editing half of `cosmic-text` that `edit` uses is
+small, and what is left under it (a window, glyph shapes, a pseudo-
+terminal) is a little foreign code that SBCL already reaches through CFFI
+— `cl-gpu` has an SDL3 binding. The measurements say it will be fast
+enough. The one thing to settle before building is how glyphs are drawn.
 
-## 1. What "the editor crate" is
+The first version of this review recommended a Lisp shell over the Rust
+widget kept as a C library. **That is withdrawn.** It made sense for an
+editor alone; with the modeler's panes drawn in Lisp it would put two text
+renderers, two framebuffers and two event loops in one program.
 
-It is not one crate. `cosmic-text` is the one `editorpane.rs` names, but it
-stands on three more, and the editor has other dependencies as deep:
+Measured today on the M4 Pro: `edit` at `0ef6ad7`, ray at `0fce6845`,
+SBCL 2.6.9. The harness is not in the tree (a scratch crate and two
+`.lisp` files); §3 describes each run well enough to repeat it.
 
-| what it does | crate | lines (its `src/`) |
+## 1. What exists today, and where each part goes
+
+### What is under `edit` (other people's code)
+
+| what it does | crate | lines | in Lisp |
+| --- | --- | --- | --- |
+| buffer, cursor, selection, layout, undo records | `cosmic-text` | 11,805 | **written**: the buffer kernel (§2) |
+| shaping under it | `harfrust` | 32,537 | **dropped**: one monospace face, no fallback, as `edit` configures it now |
+| font tables, outlines, hinting, rasterizing | `skrifa`, `swash`, `zeno` | 69,083 | **the open question** (§4) |
+| vi's state machine | `modit` | 1,181 | written |
+| the terminal: VT emulation, pty | `alacritty_terminal`, `vte` | 15,883 | written, with libc's pty calls |
+| markdown parsing | `pulldown-cmark` | 13,321 | a library, or a parser for the subset the pages use |
+| window, keys, IME | `winit` | 57,387 | SDL3 through CFFI (`cl-gpu/sdl3`) |
+| presenting the framebuffer | `softbuffer` | 4,851 | SDL3 |
+| clipboard | `arboard` | 4,117 | SDL3 |
+| PNG and JPEG | `image` | — | `pngload`, `zpng` (cl-ray has them); a JPEG reader |
+
+`cosmic-text` is used narrowly: 25 methods of `Editor`/`Buffer`, 12
+`Motion`s, 8 other `Action`s. It inserts, deletes, moves, selects, lays
+out and records changes. Everything that makes the editor what it is —
+undo's grouping, vi, structural editing, pairing, indent, search, rename,
+highlighting, the ghost — is already `edit`'s own code on top of it.
+
+### What is ours, by where it lands
+
+Lines are today's, in Rust or Scheme, tests left out where a file's test
+module is large. They size the work; they are not a promise of Lisp lines.
+
+**The toolkit** — needed by the modeler whether or not there is an editor:
+
+| part | from `edit` | from ray's modeler |
 | --- | --- | --- |
-| buffer, cursor, selection, layout, wrapping, hit-testing, undo records | `cosmic-text` 0.19 | 11,805 |
-| shaping (which glyph, where) under cosmic-text | `harfrust` | 32,537 |
-| font tables, outlines, hinting | `skrifa` | 36,526 |
-| glyph rasterizing, hinted, subpixel | `swash` + `zeno` | 32,557 |
-| vi's state machine | `modit` | 1,181 |
-| the terminal: VT emulation, pty, scrollback | `alacritty_terminal` + `vte` | 15,883 |
-| markdown parsing (help, settings, the agent's replies) | `pulldown-cmark` | 13,321 |
-| the window, keys, IME, on macOS, Wayland, X11 | `winit` | 57,387 |
-| putting the framebuffer on screen | `softbuffer` | 4,851 |
-| the clipboard, on three systems | `arboard` | 4,117 |
+| framebuffer, rects, lines, glass | `framebuffer.rs` 317 | |
+| text: glyph cache, mono grid, labels, tips | `text.rs` 732 | `scene/glyphs.rs` 266 |
+| theme and its slots | `theme.rs` 115, `host/themes.scm` 191 | `theme.rs` 314, `04-theme.scm` 325 |
+| pane layout, dividers, focus | `app.rs` 771, `host.rs` 194 | `panes.rs` 1,460, `script/panes.rs` 645, `05-panes.scm` 905 |
+| keys, keymaps, handler chains | `keys.rs` 103, `00`–`02` 449 | `00-decls.scm` 283 |
+| menus, the marking menu | `03-menus.scm` 339 | `09-menus.scm` 118 |
+| the minibuffer, completion in it | `04-minibuffer.scm` 809 | |
+| transcript panes, the input line, popups | `textpane.rs` ~1,600 | |
+| value fields, settings pages | `valuefield.rs` 122, `29-settings.scm` 705 | `18-ui-config.scm` 767, `17-settings.scm` 109 |
+| toolbars, the options strip, spotlight | | `toolbox.rs` 1,673, `optionstrip.rs` 329, `spotlight.rs` 814 |
+| tabs, scrollbar | in `editorpane.rs`, `35-tabs.scm` 128 | |
 
-About 210,000 lines. Against that, what `edit` itself is:
+About 6,600 lines from `edit` and 8,000 from the modeler.
 
-| | lines |
+**The editor, on the toolkit:**
+
+| part | today |
 | --- | --- |
-| the widget (`src/widget/`: editorpane, textpane, text, termpane, video, framebuffer) | 10,319 |
-| the languages (`src/language/`: Scheme, Lisp, Rust lexing and indent) | 3,020 |
-| agent, suggest, lsp, watch, pipe, app, sexp, … (`src/*.rs`) | 8,247 |
-| the binding to scm (`src/scm_binding/`), over half of it tests | 11,386 |
-| the shell, in Scheme (`edit/scm/`) | 13,921 |
+| the buffer kernel (new: replaces `cosmic-text`) | — |
+| the editor pane: draw, row cache, vi, undo, search, ghost, markdown view | `editorpane.rs` ~5,000 without tests |
+| structural editing | `sexp.rs` 948 |
+| languages: Scheme, Lisp, Rust lexing and indent | `language/` 3,020, and `scm-text`'s scan |
+| buffers, files, search, ex, completion, xref, help | shell `05`–`11`, `16`–`19`, `23`, `24`: ~4,100 |
+| Lisp in the image: sends, debugger, inspector, xref, tools | `27`, `30`–`34`: 2,475 today, **smaller in Lisp** — its own image it asks directly; the Swank client is only for another image |
+| the terminal pane | `termpane.rs` 568, `13-term.scm` 201 |
+| the agent pane and suggestions | `agent.rs` 1,817, `suggest.rs` 1,066, shell 2,127 |
+| language servers, file watching, pipes | `lsp.rs` 1,243, `watch.rs` 435, `pipe.rs` 361 |
+| movies, pictures | `video.rs` 356 |
 
-**How much of cosmic-text the editor uses is small**: 25 methods of
-`Editor`/`Buffer` (the commonest are `with_buffer`, `cursor`, `set_cursor`,
-`set_selection`, `shape_as_needed`, `layout_runs`, `insert_at`,
-`delete_range`), 12 `Motion`s and 8 other `Action`s. The buffer and cursor
-half of that could be written in Lisp in a couple of thousand lines. What
-could not be is what is UNDER it: hinted glyphs at the quality the editor
-has now. That was worked for (`text.rs`: "the CoreText gap, narrowed";
-the hinting and subpixel switches), and the Common Lisp font libraries I
-know of (zpb-ttf with cl-vectors) rasterize outlines without hinting. *I
-have not checked today what else exists; that is from memory.*
+**The modeler, on the toolkit** — its own port, not sized here: the 3D
+view panes and their rasterizer (`raster.rs`, 4,841), picking, tools,
+the outliner, the scene bridge, and about 20,000 lines of Scheme.
 
-## 2. The speed to match
+**What goes:** `scm_binding/` (11,386, the binding to scm), the Scheme
+shell once ray's Rust modeler is retired, and scm run INSIDE the editor
+(the editor's image as a Scheme backend, the reader's warnings, the break
+pane). Scheme stays an edited language, sent to a separate `scm` as now.
 
-A 12,745-line Scheme file (all of `edit/scm/` joined), a 2880×1800 window
-at scale 2, through the standalone's own `Session` and `app::draw`:
+## 2. The buffer kernel
+
+What replaces `cosmic-text`, and all it has to be:
+
+- lines of text; insert and delete a range;
+- a cursor and a selection; the twelve motions; click, double-click,
+  triple-click and drag;
+- a change record per edit, applied and reversed (undo's stacks and
+  grouping are the editor's, as now);
+- layout: character to pixel and back. On one monospace face that is a
+  grid, plus wrapping, plus the markdown view's lines of mixed size;
+- per-span colour and style, which the lexers set.
+
+Not in it: shaping, bidirectional text, font fallback. A character the
+face lacks draws as a box, as it does today.
+
+**What it buys:** the buffer is a Lisp object. An extension holds it and
+walks it; nothing is asked for through a foreign call.
+
+## 3. Speed
+
+**The bar** — `edit` now, a 12,745-line Scheme file, 2880×1800 at scale 2:
 
 | | now |
 | --- | --- |
 | start, to the file open | 419 ms |
 | first draw | 14.5 ms |
 | a redraw with nothing changed | 1.2 ms |
-| a typed character: handled | 2.35 ms |
-| a typed character: drawn | 6.6 ms |
+| a typed character: handled / drawn | 2.35 ms / 6.6 ms |
 | a wheel step: handled / drawn | 0.01 ms / 1.6 ms |
 
-Two things in that are not about Rust. The 2.35 ms to HANDLE a key is the
-Scheme shell running its handlers in scm's interpreter; and most of the
-419 ms start is that interpreter reading 14,000 lines of shell. Compiled
-Lisp does both faster: an SBCL with nothing loaded starts in 36 ms, and a
-saved core starts with the shell already compiled.
+Most of the 419 ms is scm's interpreter reading the shell, and the
+2.35 ms is the shell's handlers interpreted. Compiled Lisp from a saved
+core does both faster: a bare SBCL starts in 36 ms.
 
-## 3. What SBCL does with the same work
-
-**The pixel loop.** `text::blend` over every pixel of that window
-(5.18 Mpx), the same code in each, best of 20:
+**Painting.** `text::blend` over every pixel of that window (5.18 Mpx),
+the same code in each language, best of 20:
 
 | | blend | a solid fill |
 | --- | --- | --- |
-| Rust (`-O3`, which vectorizes it) | 2.39 ms (0.46 ns/px) | 0.15 ms |
-| SBCL (`speed 3`, typed arrays, scalar) | 9.04 ms (1.74 ns/px) | 0.72 ms |
+| Rust (`-O3`, vectorized) | 2.39 ms, 0.46 ns/px | 0.15 ms |
+| SBCL (`speed 3`, typed arrays, scalar) | 9.04 ms, 1.74 ns/px | 0.72 ms |
 
-SBCL is 3.8 times slower here because it does not vectorize, where
-cl-ray's kernels reached 1.03× of Rust (`cl-ray/docs/performance-history.md`)
-on scalar floating-point code. But the absolute figure is what a user
-feels: blending EVERY pixel of a retina window is 9 ms, and a text frame
-blends a small part of them. A pure-Lisp painter would hold 60 frames a
-second; at 120 it would need the row cache the Rust one has.
+3.8 times slower, because SBCL does not vectorize. In absolute terms:
+blending EVERY pixel of a retina window is 9 ms, and a text frame blends
+a small part of them. The toolkit holds 60 frames a second without
+tricks; it should cache drawn rows, as `editorpane.rs` does, and repaint
+only panes that changed, as the modeler does.
 
-**The collector.** A pause is the other way an editor feels slow.
+**The collector.**
 
 | heap | a nursery collection after a burst of garbage | a full collection |
 | --- | --- | --- |
 | 34 MB (an editor's) | 0.34 ms | 1.8 ms |
-| + 180 MB of boxed data (a scene's) | 0.56 ms | 52.8 ms |
+| + 180 MB boxed (a scene's) | 0.56 ms | 52.8 ms |
 | + 400 MB unboxed (meshes, pixels) | 0.87 ms | 50.3 ms |
 
-Nursery collections are under a millisecond at every size: nothing a user
-sees. A FULL collection costs by the boxed data alive, about 50 ms at
-180 MB — three frames, noticed if it lands on a keystroke. Unboxed data
-is nearly free. So an editor in its own image never pauses visibly, and
-an editor INSIDE a modeler's image is as smooth as that image's boxed heap
-is small. cl-ray's kernels already allocate nothing per frame; its scene
-data is the thing to watch.
+Nursery collections are invisible at every size. A full one costs by the
+BOXED data alive: about 50 ms at 180 MB, three frames. Unboxed data is
+nearly free. So the rule for everything in the modeler's image is
+cl-ray's rule already: scene data in unboxed arrays, nothing allocated
+per frame.
 
-## 4. The three ways
+**Not measured, and the larger risk:** the modeler's 3D view. Its CPU
+rasterizer is the heaviest per-frame code in either program, and it is
+pixel loops of the kind SBCL ran 3.8 times slower here, not the scalar
+floating-point kernels where cl-ray reached 1.03× of Rust
+(`cl-ray/docs/performance-history.md`). That belongs to the modeler's
+plan, and should be the first thing that plan measures.
 
-### A. A Lisp shell over the Rust widget — recommended
+## 4. Glyphs: settle this first
 
-`edit`'s widget, languages and window become a C library (a `cdylib`); SBCL
-loads it with CFFI; the shell is Lisp.
+Every part of the toolkit draws text, so this choice is under all of it.
 
-- **What is reused, unchanged:** everything in §1's first table, and
-  `src/widget/`, `src/language/`, the agent, suggest, lsp, watch — about
-  21,000 lines of ours on top of the 210,000.
-- **What is written:**
-  - *The C face of the prims.* There are 257. 147 are declared with
-    `prim!`, whose bodies were written "against no VM" (`core()` takes
-    numbers and strings), so a second arm of that macro can emit the
-    `extern "C"` function beside the Scheme one. The other 110 (agent,
-    remote, swank, the session) are written against `scm::Val` and need
-    doing by hand, or are not needed (below).
-  - *The shell.* 13,921 lines of Scheme. About 7,900 are the editor proper
-    (keymaps, handlers, minibuffer, menus, buffers, files, search, ex,
-    completion, settings, tabs, the host); 2,100 are the agent pane and
-    suggestions. The rest reaches other processes: 2,475 for SBCL over
-    Swank, 850 for scm, Guile and ray. In a Lisp editor the Swank CLIENT
-    is only wanted for attaching to ANOTHER image; its own image it asks
-    directly. Scheme to Lisp is close to transliteration for this code
-    (closures, lists, hash tables, `match`), and cl-ray already reads
-    Scheme.
-  - *The loop.* winit must own the main thread on macOS. So SBCL's main
-    thread calls the library's `run`, and the library calls back into Lisp
-    for each key, press and wake — one thread, as the shell is now. Swank
-    runs on another thread, which is what makes the editor redefinable
-    while it runs.
-- **Speed:** the drawing is the same machine code. Handling a key is
-  compiled Lisp instead of interpreted Scheme. A CFFI call costs tens of
-  nanoseconds and a key makes a few dozen.
-- **Unknowns, each small enough to spike:** SBCL and AppKit on one main
-  thread (float traps have to be masked around foreign calls; cl-wgpu's
-  spike has already put a window up from SBCL on macOS); callbacks into
-  Lisp only ever from the main thread (the library's reader threads —
-  terminal, agent, Swank — already hand over through `wake`, so this is
-  how it works now); strings across the boundary as UTF-8 buffers.
-- **What it is not:** "the editor in Lisp". The buffer is a Rust object;
-  Lisp code asks it for text, it does not hold the text. An extension
-  walks the buffer through calls, as the Scheme shell does today.
+| | how | quality | cost |
+| --- | --- | --- | --- |
+| pure Lisp | read the outlines, antialias them, no hinting | should be good on a retina screen (macOS does not hint either); softer than `edit` on a low-resolution monitor | no foreign code; the rasterizer is ours to tune |
+| FreeType | through CFFI | hinted, as now or close | one C library on every machine |
 
-### B. All of it in Lisp
+Neither has been drawn and compared here; and which Common Lisp font
+libraries are in good order (zpb-ttf, cl-vectors) is from memory, not
+checked today. `edit`'s text was worked on for crispness (`text.rs`: the
+hinting and subpixel switches, the weight curve), so this is judged by
+eye, on both the Mac's screen and kevinixpc's monitor.
 
-- Buffer, cursor, undo, layout for a monospace face: tractable, a few
-  thousand lines.
-- Glyphs: unhinted outlines unless hinting is written, or FreeType is
-  called through CFFI — which is option A's foreign code again, with a
-  worse library than the one we have.
-- The terminal: a VT emulator and pty handling to write or adopt.
-- The window, keys, IME and clipboard: no pure-Lisp route on macOS or
-  Wayland. GLFW or SDL through CFFI, so B needs foreign code too.
-- Markdown, vi's state machine, image decoding: each rewritten or found.
-- **Speed: enough** (§3), with care about allocation per frame.
-- **Cost:** the largest by far, and most of it is spent getting back to
-  what the editor does today. Its one real gain over A is that the buffer
-  is a Lisp object.
+## 5. Order of work
 
-### C. Leave `edit` as it is
+**T0 — two experiments, before any plan.**
 
-It already edits Lisp well over Swank (W0–W9) and attaches to a running
-image. It costs nothing. What it does not give is the thing asked for:
-the editor extended in the language being edited, from the image itself.
+1. *Glyphs.* One line of code and one label, drawn three ways side by
+   side — `edit` today, pure Lisp, FreeType — at scale 1 and 2. Kevin
+   picks.
+2. *The loop.* An SDL3 window from SBCL showing a Lisp buffer of that
+   12,745-line file through the chosen glyphs; a typed character
+   inserted by a Lisp handler; §3's four timings taken again. A go if a
+   key is handled and drawn no slower than now, and a handler can be
+   redefined from a second thread while the window is up.
 
-## 5. Recommendation
+**T1 — the toolkit's floor:** window, framebuffer, painters, text, theme.
+**T2 — the input shell:** keys, keymaps, handlers, minibuffer, menus.
+**T3 — layout and the common widgets:** panes, transcripts, popups, value
+fields, toolbars, tabs.
 
-**A, behind a spike.** Before any plan:
+Then the two clients, in either order or together:
 
-- **L0, the spike.** The library as a `cdylib` with a dozen prims; a
-  window opened from SBCL; a file shown; a typed character inserted by a
-  Lisp handler; the same four timings as §2. A go if a key is handled and
-  drawn no slower than now, and a second Lisp thread can redefine the
-  handler while the window is up. Its size is days, not weeks.
-- If it is a go, the port is the shell, file by file in the order they
-  load, each with its tests moved — the standalone's session tests are
-  the specification, and there are a great many of them.
+- **the modeler's panes** (its own plan);
+- **the editor:** the buffer kernel, the editor pane, the languages, and
+  then terminal, agent and the rest by how much they are used.
 
-**Two things the review left open.**
+**The editor is never in the modeler's way.** Today's `edit` attaches to
+a running SBCL over Swank (`M-x sbcl-connect`), so the Lisp modeler is
+written, run and debugged from it until the Lisp editor can take over.
 
-- *One editor or two.* **DECIDED 2026-12-15 (Kevin): "the lisp editor
-  would replace scm's edit."** One shell, in Lisp. What follows from it:
-  - Scheme stays an EDITED language: its lexer and indent are in the
-    library, and a Scheme buffer sends to a separate `scm`, which is
-    already the default (`files_default_to_a_separate_scm`).
-  - What runs scm INSIDE the editor goes, or moves to that separate
-    process: the editor's own image as a Scheme backend
-    (`run-in-editor-image`), warnings from scm's reader (22-warnings,
-    `warn.rs`), the break pane (12-error-pane, `breaks.rs`). To settle in
-    the plan, feature by feature.
-  - The Scheme shell cannot be deleted the day the Lisp one works: ray's
-    Rust modeler loads it. It is frozen then, and goes when cl-ray's
-    modeler replaces that one.
-  - The library need not link scm at all, which removes the second
-    collector from the process.
-- *In the modeler's image, or beside it.* A makes either possible. §3's
-  collector figures are the argument for beside it until cl-ray's boxed
-  heap is measured with a real scene loaded.
+**Extract, do not design.** Each toolkit part is a port of something in
+the tables of §1 that is already written and tuned. What the modeler
+actually uses decides what goes in.
+
+**The tests are the specification.** `edit`'s session tests drive the
+whole shell (press, key, draw, read the pixels); each part moves with its
+tests rewritten against the Lisp one.
+
+## 6. Decisions
+
+- **Taken (Kevin, 2026-12-15):** the Lisp editor replaces scm's `edit`;
+  ray's modeler is ported to Lisp; one shared toolkit under both.
+- **Open:**
+  - glyphs — T0's first experiment;
+  - where the toolkit lives: its own repository, or in cl-ray's;
+  - the editor in the modeler's image or its own. The toolkit makes it
+    the same code either way; §3's full-collection figure is the reason
+    to measure cl-ray's boxed heap with a real scene before making
+    in-image the default;
+  - what of scm-in-the-editor is kept by moving it to the separate `scm`
+    process (warnings, the break pane), feature by feature.
