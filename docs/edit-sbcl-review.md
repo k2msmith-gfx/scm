@@ -257,8 +257,18 @@ tests rewritten against the Lisp one.
   is the look to match — *"the hinted mode looks the worst"*; the Lisp
   editor replaces scm's `edit`;
   ray's modeler is ported to Lisp; one shared toolkit under both.
+- **Taken (Kevin, 2026-12-15): the repositories.** ONE NEW repository
+  holds the toolkit and the editor, as separate ASDF systems (they change
+  together; the editor is the toolkit's most demanding client). The
+  modeler lives in cl-ray and depends on the toolkit. The editor never
+  depends on cl-ray, nor the modeler on the editor. scm keeps Scheme, and
+  the Rust `edit`, frozen, until ray's Rust modeler is retired; this
+  document moves to the new repository when it exists.
 - **Open:**
-  - where the toolkit lives: its own repository, or in cl-ray's;
+  - the new repository's name, and its systems' names;
+  - the SDL3 binding: left in cl-wgpu (`cl-wgpu/sdl3`) and depended on,
+    or moved to the new repository with cl-wgpu depending on it;
+  - the new repository private or public;
   - the editor in the modeler's image or its own. The toolkit makes it
     the same code either way; §3's full-collection figure is the reason
     to measure cl-ray's boxed heap with a real scene before making
