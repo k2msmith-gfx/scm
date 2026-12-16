@@ -1517,6 +1517,34 @@ scm's Scheme only. The same two-part shape is what SBCL would use.
 Tests: `brackets_are_marked_with_no_reader_to_ask`, and against a real
 Guile `guile_reads_a_guile_buffer_and_marks_what_it_cannot`.
 
+**Tabs (2026-12-15).** Kevin: *"small tabs at top of buffer that allow you
+to select a buffer"*, each with a close glyph, a menu when they do not fit,
+a context menu to close this, the others, or those left or right of it, and
+*"a glyph that shows if file has been edited but not saved"*. One tab per
+buffer across the top of the editor pane, in the order they were opened
+(not MRU, which would reorder the row on every press):
+
+- a press shows the buffer; its × closes it, asking first when it has
+  unsaved edits (n keeps it);
+- a filled dot in the accent colour before the name: unsaved edits;
+- when they do not all fit, a chevron at the right with the number hidden,
+  whose menu lists every buffer; the active tab is always among those
+  shown, and the row does not slide while it is;
+- a right-press on a tab: Close, Close others, Close to the left, Close to
+  the right. A batch with modified buffers asks once; n closes only the
+  unmodified ones. Closing the last leaves a fresh `*scratch*`, as C-x k.
+
+The widget draws the bar and answers what is under a point
+(`editorpane::tab_at`, `%editor-tab-at`); what a press means is
+`edit/scm/35-tabs.scm`. `kill-buffer` is now `close-buffers` of one, so a
+tab's × and C-x k are the same close. The tab's right-press menu goes in
+through `*press-menus*` (03-menus), asked before the pane's role, so it is
+the same in the modeler without a change there. `(set-tab-bar #f)` or the
+settings page hides it. Tests: `the_tab_bar_shows_a_tab_per_buffer_and_says_what_is_under_a_point`,
+`the_tabs_show_close_and_list_the_buffers` (`EDIT_TABS_SHOT=dir` saves
+pictures of the bar). Not done: dragging a tab to reorder, a middle-click
+close, a hover state.
+
 **Still open.**
 - **In scm** (each is a change in the scm repo):
   - a sent form locates as `<input>:L:C`, because `eval-string` takes no

@@ -550,6 +550,68 @@ acts only while the editor holds typing. Call it once the pane exists."
   (visit-buffer buf)
   buf)
 
+(define (buffer-dirty? buf)
+  "True when BUF, shown or not, has edits not yet saved."
+  (let ((row (assoc buf (%editor-buffer-list (editor-pane-id)))))
+    (and row (positive? (cadr row)))))
+
+(define (close-buffers! bufs)
+  ; Close every buffer of BUFS, asking nothing. The floor: %editor-buffer-
+  ; close refuses to remove the only buffer, so when the next close would
+  ; empty the pane a fresh *scratch* is made FIRST, and that close is never
+  ; the refused one. Answers what the host said about each close
+  ; (*buffer-killed*: the modeler clears the scene when one was its root's).
+  (define eid (editor-pane-id))
+  (define was (%editor-active-buffer eid))
+  (define scratch #f)
+  (define notes '())
+  (for-each
+    (lambda (buf)
+      (define path (buffer-path buf))
+      (when (= 1 (length (%editor-buffer-list eid)))
+        (set! scratch (fresh-scratch)))
+      (when (%editor-buffer-close eid buf)
+        (let ((note (*buffer-killed* path)))
+          (when note (set! notes (cons note notes))))))
+    bufs)
+  (let ((now (%editor-active-buffer eid)))
+    (if (equal? now was) (*buffers-changed*) (visit-buffer now))
+    ; The floor buffer was named while the last one still existed, so
+    ; uniquify gave it *scratch*<2>. Take the plain name back now.
+    (when (and scratch (equal? now scratch)) (register-buffer now #f)))
+  (reverse notes))
+
+(define (close-buffers bufs)
+  "Close the buffers BUFS, confirming first when any has unsaved changes —
+  the editor's tabs close through this (their x, and Close, Close others,
+  Close to the left and Close to the right on a tab's menu). Answering n to
+  the question keeps the modified ones and closes the rest. Runs nothing.
+  Closing the LAST buffer leaves a fresh empty *scratch*."
+  (define eid (editor-pane-id))
+  (define dirty (filter buffer-dirty? bufs))
+  (define (go these)
+    (let ((notes (close-buffers! these))
+          (now (buffer-name (%editor-active-buffer eid)))
+          (n (length these)))
+      (cond ((= n 0) (echo "nothing closed"))
+            ((= n 1) (apply echo "killed buffer; now on " now notes))
+            (else (apply echo "closed " (number->string n) " buffers; now on " now notes)))))
+  (cond
+    ((null? bufs) (echo "no buffers to close"))
+    ((null? dirty) (go bufs))
+    (else
+      (read-minibuffer
+        (if (null? (cdr dirty))
+          (string-append "Buffer " (%text (buffer-name (car dirty))) " modified; kill anyway? (y/n) ")
+          (string-append (number->string (length dirty)) " buffers modified; close them anyway? (y/n) "))
+        (lambda (ans)
+          (if (member (string-downcase (string-trim-both ans)) '("y" "yes"))
+            (go bufs)
+            (let ((clean (filter (lambda (b) (not (member b dirty))) bufs)))
+              (if (null? clean)
+                (echo "kill cancelled")
+                (go clean)))))))))
+
 (define (kill-buffer)
   "Close this buffer — C-x k. Runs nothing; closing the buffer of the
   scene's root file also clears the scene.
@@ -558,42 +620,12 @@ acts only while the editor holds typing. Call it once the pane exists."
   owned it; killing any other buffer — one of the scene's parts included,
   whose file is still on disk — leaves the scene alone. Killing the LAST
   buffer leaves a fresh empty *scratch*, the way Emacs always keeps one."
-  (define eid (editor-pane-id))
-  (define buf (%editor-active-buffer eid))
-  (define (do-kill)
-    ; The floor. %editor-buffer-close refuses to remove the only buffer, so
-    ; make the replacement FIRST and the close is never that case. Before
-    ; this, C-x k on the last buffer did nothing at all — silently, and while
-    ; its own docstring claimed it left the buffer empty. And because
-    ; find-file REUSES an untouched *scratch* (so the first C-o consumes it),
-    ; "the last buffer" is normally a file buffer: there was no way back to a
-    ; blank slate once you had opened anything.
-    ;
-    ; What closing it means to the HOST, asked after the close: the
-    ; modeler clears the scene when BUF was its root's (*buffer-killed*),
-    ; and answers what to add to the message.
-    (define path (buffer-path buf))
-    (when (= 1 (length (%editor-buffer-list eid)))
-      (fresh-scratch))
-    (if (%editor-buffer-close eid buf)
-      (let* ((now (%editor-active-buffer eid))
-             (note (*buffer-killed* path)))
-        (visit-buffer now)
-        (unless (buffer-path now)
-          ; The floor buffer was named while the one being killed still
-          ; existed, so uniquify gave it *scratch*<2>. Take the plain name
-          ; back now that the old one is gone.
-          (register-buffer now #f))
-        (echo "killed buffer; now on " (buffer-name now) (or note "")))
-      (echo "can't kill the last buffer")))
-  (if (positive? (%editor-dirty? eid))
-    (read-minibuffer
-      (string-append "Buffer " (%text (buffer-name buf)) " modified; kill anyway? (y/n) ")
-      (lambda (ans)
-        (if (member (string-downcase (string-trim-both ans)) '("y" "yes"))
-          (do-kill)
-          (echo "kill cancelled"))))
-    (do-kill)))
+  ; Before the floor, C-x k on the last buffer did nothing at all —
+  ; silently, and while its own docstring claimed it left the buffer empty.
+  ; And because find-file REUSES an untouched *scratch* (so the first C-o
+  ; consumes it), "the last buffer" is normally a file buffer: there was no
+  ; way back to a blank slate once you had opened anything.
+  (close-buffers (list (%editor-active-buffer (editor-pane-id)))))
 
 (define (list-buffers)
   "Pick an open buffer from a list over the minibuffer — C-x C-b: the active

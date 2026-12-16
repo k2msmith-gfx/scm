@@ -219,6 +219,42 @@ prim! {
 }
 
 prim! {
+    /// `(%editor-set-tab-bar on)` — show the tab bar across the top of the
+    /// editor pane (1) or not (0).
+    "%editor-set-tab-bar", fn editor_set_tab_bar(on: num) {
+        crate::editorpane::set_tab_bar(on != 0.0);
+        Out::Nil
+    }
+}
+
+prim! {
+    /// `(%editor-tab-at id x y)` — what is under window point (x, y) in the
+    /// editor pane's tab bar, as the last draw laid it out: `("tab" buf)`,
+    /// `("close" buf)`, `("more" x y)` (the overflow chevron, and where its
+    /// menu goes: under the bar), `("bar")`, or #f off the bar.
+    "%editor-tab-at", fn editor_tab_at(id: num, x: num, y: num) {
+        use crate::editorpane::TabPart;
+        match crate::editorpane::tab_at(id as u32, x as f32, y as f32) {
+            Some(TabPart::Tab(b)) => Out::Many(vec![Out::Text("tab".into()), Out::Num(b as f64)]),
+            Some(TabPart::Close(b)) => Out::Many(vec![Out::Text("close".into()), Out::Num(b as f64)]),
+            Some(TabPart::More) => {
+                let (ax, ay) = crate::editorpane::tab_more_anchor(id as u32).unwrap_or((x as f32, y as f32));
+                Out::Many(vec![Out::Text("more".into()), Out::Num(ax as f64), Out::Num(ay as f64)])
+            }
+            Some(TabPart::Bar) => Out::Many(vec![Out::Text("bar".into())]),
+            None => Out::Nil,
+        }
+    }
+}
+
+prim! {
+    /// `(%editor-tabs-hidden id)` — the buffers the tab bar had no room for.
+    "%editor-tabs-hidden", fn editor_tabs_hidden(id: num) {
+        Out::nums(crate::editorpane::tabs_hidden(id as u32).into_iter().map(|b| b as f64))
+    }
+}
+
+prim! {
     /// `(%editor-set-line-numbers mode)` — the editor's line numbers: 0 off,
     /// 1 each line's own number, 2 relative to the cursor's line.
     "%editor-set-line-numbers", fn editor_set_line_numbers(a0: num) {
@@ -930,6 +966,9 @@ pub(super) fn install(interp: &mut scm::Interp) -> Result<Vec<&'static str>, scm
         buffer_language::install(interp)?,
         editor_set_vi::install(interp)?,
         editor_set_line_numbers::install(interp)?,
+        editor_set_tab_bar::install(interp)?,
+        editor_tab_at::install(interp)?,
+        editor_tabs_hidden::install(interp)?,
         editor_sexp::install(interp)?,
         editor_set_pairing::install(interp)?,
         editor_rename_info::install(interp)?,

@@ -694,7 +694,8 @@ a click changes."
       "Click a value to change it. Your init file can set the same things, and runs at each start.\n\n"
       (row "Theme" "theme")
       (row "Line numbers" "line-numbers")
-      (row "Vi keys" "vi-keys"))))
+      (row "Vi keys" "vi-keys")
+      (row "Tab bar" "tab-bar"))))
 
 (define (view-editor-settings)
   "Show the editor's settings — the theme, the line numbers, vi keys — as a

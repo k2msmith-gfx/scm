@@ -596,7 +596,8 @@ mod tests {
         // A click on the first "use this theme" changes to doom-one, and
         // remembers it.
         let r = app::rect(app::EDITOR).unwrap();
-        let mut y = r.y as f64 + 4.0;
+        // From below the tab bar: a press on a tab would show another buffer.
+        let mut y = r.y as f64 + crate::editorpane::tab_bar_height(crate::host::ui_scale()) as f64 + 4.0;
         while y < (r.y + r.h) as f64 && s.eval_to_string("*theme*").unwrap() == ":one-dark" {
             s.click(r.x as f64 + 40.0, y, false, false);
             y += 4.0;
@@ -1255,6 +1256,116 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         let _ = std::fs::remove_dir_all(&fake);
     }
 
+    /// The editor's tabs through the shell (35-tabs): a press on a tab shows
+    /// its buffer, its x closes it, a modified one asks first (n keeps it),
+    /// a right-press opens the tab's own menu, whose Close others / to the
+    /// left / to the right close relative to that tab, and the chevron lists
+    /// every buffer when they do not all fit.
+    #[test]
+    fn the_tabs_show_close_and_list_the_buffers() {
+        let dir = std::env::temp_dir().join(format!("edit-tabs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files: Vec<String> = ["a.scm", "b.scm", "c.scm", "d.scm"]
+            .iter()
+            .map(|n| {
+                let f = dir.join(n);
+                std::fs::write(&f, format!("({})\n", n.trim_end_matches(".scm"))).unwrap();
+                f.to_string_lossy().replace('\\', "/")
+            })
+            .collect();
+        crate::editorpane::set_vi(false);
+        app::resize(800, 600, 1.0);
+        let mut s = Session::boot(None, &files).expect("boot");
+        let names = |s: &mut Session| s.eval_to_string("(map buffer-name (tab-buffers))").unwrap();
+        let active = |s: &mut Session| s.eval_to_string("(buffer-name (%editor-active-buffer (editor-pane-id)))").unwrap();
+        assert_eq!(names(&mut s), r#"("a.scm" "b.scm" "c.scm" "d.scm")"#);
+        let mut fb = crate::framebuffer::Framebuffer::new(800, 600);
+        let r = app::rect(app::EDITOR).unwrap();
+        let mid = r.y as f32 + crate::editorpane::tab_bar_height(1.0) / 2.0;
+        // Where on the bar NAME's tab (or its x) is.
+        let find = |s: &mut Session, name: &str, close: bool| -> f64 {
+            app::draw(&mut crate::framebuffer::Framebuffer::new(800, 600));
+            let buf: u32 = s.eval_to_string(&format!("(buffer-by-name \"{name}\")")).unwrap().parse().unwrap();
+            let want = if close { crate::editorpane::TabPart::Close(buf) } else { crate::editorpane::TabPart::Tab(buf) };
+            (r.x..r.x + r.w)
+                .map(|x| x as f32)
+                .find(|&x| crate::editorpane::tab_at(app::EDITOR, x, mid) == Some(want))
+                .unwrap_or_else(|| panic!("no {want:?} for {name}")) as f64
+        };
+        let y = mid as f64;
+
+        // A press shows the buffer, and the editor has the keyboard.
+        let x = find(&mut s, "b.scm", false);
+        s.click(x + 2.0, y, false, false);
+        assert_eq!(active(&mut s), "\"b.scm\"");
+        assert_eq!(app::typing(), Some(app::EDITOR));
+
+        // Its x closes it; the active one stays.
+        let x = find(&mut s, "c.scm", true);
+        s.click(x + 1.0, y, false, false);
+        assert_eq!(names(&mut s), r#"("a.scm" "b.scm" "d.scm")"#);
+        assert_eq!(active(&mut s), "\"b.scm\"");
+
+        // A modified one asks; n keeps it, y closes it.
+        s.call("(%editor-act (editor-pane-id) \"insert\" \"x\")");
+        let x = find(&mut s, "b.scm", true);
+        s.click(x + 1.0, y, false, false);
+        assert!(s.eval_to_string("(%edit :prompt)").unwrap().contains("modified; kill anyway? (y/n)"));
+        s.call("((%edit :on-submit) \"n\")");
+        assert_eq!(names(&mut s), r#"("a.scm" "b.scm" "d.scm")"#);
+        // EDIT_TABS_SHOT=dir saves what the bar looks like, here and full.
+        let shot = |fb: &mut crate::framebuffer::Framebuffer, name: &str| {
+            if let Ok(out) = std::env::var("EDIT_TABS_SHOT") {
+                app::draw(fb);
+                fb.save_png(std::path::Path::new(&out).join(name)).expect("saved");
+            }
+        };
+        shot(&mut fb, "tabs.png");
+
+        // The tab's own menu, from a right-press on it.
+        let x = find(&mut s, "b.scm", false);
+        s.menu_press(x + 2.0, y, false);
+        s.menu_release(x + 2.0, y);
+        assert_eq!(
+            s.eval_to_string("(map car (%state-ref *menu* :items))").unwrap(),
+            r#"("Close" "Close others" "Close to the left" "Close to the right")"#
+        );
+        s.call("(on-menu-cancel)");
+        assert_eq!(s.eval_to_string("(buffer-name *tab-menu-buffer*)").unwrap(), "\"b.scm\"");
+        // Close to the right: d goes. To the left: a goes. Others, the one
+        // left with b, b being modified: asked, y.
+        s.call("(close-tabs-to-the-right)");
+        assert_eq!(names(&mut s), r#"("a.scm" "b.scm")"#);
+        s.call("(close-tabs-to-the-left)");
+        assert_eq!(names(&mut s), r#"("b.scm")"#);
+        s.call("(close-tabs-to-the-left)");
+        assert_eq!(names(&mut s), r#"("b.scm")"#, "nothing to the left");
+        // Closing the last buffer leaves a fresh *scratch*, once it is
+        // agreed to.
+        s.call("(close-tab) ((%edit :on-submit) \"y\")");
+        assert_eq!(names(&mut s), r#"("*scratch*")"#);
+
+        // Too many to fit: the chevron, and a press on it lists every buffer.
+        for i in 0..14 {
+            s.call(&format!(
+                "(let ((b (%editor-buffer-new (editor-pane-id)))) (%buffer-set-name (editor-pane-id) b \"a-long-buffer-name-{i}.scm\") (visit-buffer b))"
+            ));
+        }
+        app::draw(&mut fb);
+        let more = (r.x..r.x + r.w)
+            .rev()
+            .map(|x| x as f32)
+            .find(|&x| crate::editorpane::tab_at(app::EDITOR, x, mid) == Some(crate::editorpane::TabPart::More))
+            .expect("a chevron");
+        assert!(!crate::editorpane::tabs_hidden(app::EDITOR).is_empty());
+        s.click(more as f64 - 2.0, y, false, false);
+        shot(&mut fb, "tabs-full.png");
+        assert_eq!(s.eval_to_string("(menu-open?)").unwrap(), "#t");
+        assert_eq!(s.eval_to_string("(length (%state-ref *menu* :items))").unwrap(), "15");
+        s.call("(on-menu-cancel)");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_standalone_session_types_sends_saves_and_draws() {
         let dir = std::env::temp_dir().join(format!("edit-standalone-{}", std::process::id()));
@@ -1489,7 +1600,9 @@ std::fs::write(format!("{dir}/m.rs"), "fn main() {\n}\n").unwrap();
         s.call("(focus-scene-editor)");
         let menu_at = |s: &mut Session, id: u32| {
             let r = app::rect(id).unwrap();
-            let (x, y) = (r.x as f64 + 40.0, r.y as f64 + 20.0);
+            // Below the editor's tab bar, whose tabs have a menu of their own.
+            let below = if id == app::EDITOR { crate::editorpane::tab_bar_height(crate::host::ui_scale()) as f64 } else { 0.0 };
+            let (x, y) = (r.x as f64 + 40.0, r.y as f64 + below + 20.0);
             s.menu_press(x, y, false);
             s.menu_release(x, y);
             let open = s.eval_to_string("(menu-open?)").unwrap();

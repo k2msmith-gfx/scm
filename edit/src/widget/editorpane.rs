@@ -235,12 +235,40 @@ struct PaneState {
     /// entry). Touched by new/switch, pruned by close — no script-side
     /// janitor (item 1c).
     mru: Vec<u32>,
+    /// The first buffer (index into `docs`) the tab bar shows when not all
+    /// of them fit: kept where it was while the active tab is in view, so
+    /// the row does not slide under the mouse on every switch.
+    tab_first: usize,
+    /// The tab bar as the last draw laid it out (see [`Tabs`]).
+    tabs: Tabs,
+}
+
+/// The tab bar across the top of an editor pane as the last draw laid it
+/// out, in window px — what a press is measured against (`tab_at`).
+#[derive(Default)]
+struct Tabs {
+    /// The bar's top and bottom; (0, 0) before a draw or with tabs off.
+    y: (f32, f32),
+    /// The bar's left and right edges.
+    x: (f32, f32),
+    /// Each tab on screen: its buffer, its span, and its close glyph's span.
+    shown: Vec<TabHit>,
+    /// The overflow glyph's span, when some tabs did not fit.
+    more: Option<(f32, f32)>,
+}
+
+#[derive(Clone, Copy)]
+struct TabHit {
+    buf: u32,
+    x0: f32,
+    x1: f32,
+    close: (f32, f32),
 }
 
 impl PaneState {
     fn new() -> Self {
         let first = mint_buf_id();
-        Self { docs: vec![Doc::new(first)], active: 0, mru: vec![first] }
+        Self { docs: vec![Doc::new(first)], active: 0, mru: vec![first], tab_first: 0, tabs: Tabs::default() }
     }
 
     /// Move `buf` to the MRU front (visit order, most recent first).
@@ -703,7 +731,7 @@ pub fn select_line(id: u32, line: usize) {
 /// The cursor's WINDOW position and the line height — where the completion
 /// popup anchors. None before the first layout.
 pub fn cursor_window_pos(id: u32) -> Option<(f32, f32, f32)> {
-    let rect = crate::host::rect(id)?;
+    let rect = body_of(id)?;
     let pad = PAD * crate::host::ui_scale();
     with_pane(id, |fs, pane, _| {
         pane.editor.shape_as_needed(fs, false);
@@ -2019,7 +2047,7 @@ pub fn toggle_markdown_reading(id: u32) -> i32 {
 /// the first layout. A click puts the cursor first, so "under the cursor"
 /// is "under the click".
 pub fn markdown_link_at_cursor(id: u32) -> Option<(String, String, [f32; 4])> {
-    let rect = crate::host::rect(id)?;
+    let rect = body_of(id)?;
     let pad = PAD * crate::host::ui_scale();
     with_pane(id, |fs, pane, _| {
         let md = pane.md.as_ref().filter(|md| md.reading)?;
@@ -2157,7 +2185,7 @@ fn scroll_to_thumb(pane: &mut Doc, bar: &Bar, thumb_y: f32) {
 
 fn to_buffer_xy(id: u32, gutter: f32, x: f64, y: f64) -> (i32, i32) {
     let pad = PAD * crate::host::ui_scale();
-    let r = crate::host::rect(id).unwrap_or_default();
+    let r = body_of(id).unwrap_or_default();
     (
         (x - r.x as f64 - pad as f64 - gutter as f64) as i32,
         (y - r.y as f64 - pad as f64) as i32,
@@ -4174,6 +4202,253 @@ pub fn modeline_height(scale: f32) -> f32 {
     crate::text::mono_metrics(ml_px).1 + 4.0 * scale
 }
 
+// ── The tab bar (2026-12-15) ────────────────────────────────────────────────
+// One tab per buffer across the top of the pane, in the order the buffers
+// were opened: a press on one shows it, its × closes it, a dot before its
+// name says it has unsaved edits, and when they do not all fit a chevron at
+// the right lists every buffer. What a press MEANS is Scheme's (35-tabs):
+// this side draws, and says what is under a point.
+
+thread_local! {
+    /// The tab bar is shown (`set-tab-bar`): ON by default.
+    static TAB_BAR: Cell<bool> = const { Cell::new(true) };
+}
+
+pub fn tab_bar_on() -> bool {
+    TAB_BAR.with(|t| t.get())
+}
+
+pub fn set_tab_bar(on: bool) {
+    TAB_BAR.with(|t| t.set(on));
+    crate::host::mark_dirty_ui();
+}
+
+/// The tab bar's height in physical pixels at `scale`: 0 with it off.
+pub fn tab_bar_height(scale: f32) -> f32 {
+    if tab_bar_on() { (modeline_height(scale) + 8.0 * scale).round() } else { 0.0 }
+}
+
+/// What the pane's text, picture or movie is drawn in: RECT below the tab
+/// bar. Every window-to-buffer conversion goes through it, or a press lands
+/// a bar's height below where it was made.
+fn body_rect(r: Rect) -> Rect {
+    let h = tab_bar_height(crate::host::ui_scale()) as u32;
+    if h == 0 || r.h <= h * 2 {
+        return r;
+    }
+    Rect { x: r.x, y: r.y + h, w: r.w, h: r.h - h }
+}
+
+/// The pane's body rect, from the host's rect for it.
+fn body_of(id: u32) -> Option<Rect> {
+    crate::host::rect(id).map(body_rect)
+}
+
+/// What is under window point (X, Y) in pane ID's tab bar, as the last
+/// draw laid it out: `Tab(buf)`, `Close(buf)`, `More` (the overflow
+/// chevron), `Bar` (the bar between them), or None off the bar.
+/// [`tab_more_anchor`] says where the chevron's menu goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TabPart {
+    Tab(u32),
+    Close(u32),
+    More,
+    Bar,
+}
+
+pub fn tab_at(id: u32, x: f32, y: f32) -> Option<TabPart> {
+    with_view(id, |view| {
+        let t = &view.tabs;
+        if t.y.1 <= t.y.0 || !(t.y.0..t.y.1).contains(&y) || !(t.x.0..t.x.1).contains(&x) {
+            return None;
+        }
+        if let Some((a, b)) = t.more
+            && (a..b).contains(&x)
+        {
+            return Some(TabPart::More);
+        }
+        for h in &t.shown {
+            if (h.x0..h.x1).contains(&x) {
+                return Some(if (h.close.0..h.close.1).contains(&x) { TabPart::Close(h.buf) } else { TabPart::Tab(h.buf) });
+            }
+        }
+        Some(TabPart::Bar)
+    })
+}
+
+/// Where the chevron's menu opens, in window px: under the bar, at the
+/// chevron's left. None when there is no chevron.
+pub fn tab_more_anchor(id: u32) -> Option<(f32, f32)> {
+    with_view(id, |view| view.tabs.more.map(|(x0, _)| (x0, view.tabs.y.1)))
+}
+
+/// The buffers the tab bar has no room for, in tab order (the chevron's
+/// count; its menu lists every buffer).
+pub fn tabs_hidden(id: u32) -> Vec<u32> {
+    with_view(id, |view| {
+        let shown: Vec<u32> = view.tabs.shown.iter().map(|h| h.buf).collect();
+        view.docs.iter().map(|d| d.id).filter(|b| !shown.contains(b)).collect()
+    })
+}
+
+/// A tab's name, cut with an ellipsis to at most MAX px wide at PX.
+fn tab_label(name: &str, px: f32, max: f32) -> (String, f32) {
+    let w = crate::text::measure_label(px, name);
+    if w <= max {
+        return (name.to_string(), w);
+    }
+    let mut chars: Vec<char> = name.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let s: String = chars.iter().collect::<String>() + "…";
+        let w = crate::text::measure_label(px, &s);
+        if w <= max {
+            return (s, w);
+        }
+    }
+    ("…".to_string(), crate::text::measure_label(px, "…"))
+}
+
+/// A filled anti-aliased disc of radius R at (CX, CY): the unsaved mark.
+fn fill_disc(fb: &mut Framebuffer, cx: f32, cy: f32, r: f32, ink: u32, clip: Rect) {
+    let (x0, x1) = ((cx - r - 1.0).floor() as i32, (cx + r + 1.0).ceil() as i32);
+    let (y0, y1) = ((cy - r - 1.0).floor() as i32, (cy + r + 1.0).ceil() as i32);
+    for py in y0.max(clip.y as i32)..y1.min((clip.y + clip.h) as i32).min(fb.height as i32) {
+        for px_ in x0.max(clip.x as i32)..x1.min((clip.x + clip.w) as i32).min(fb.width as i32) {
+            let d = ((px_ as f32 + 0.5 - cx).powi(2) + (py as f32 + 0.5 - cy).powi(2)).sqrt();
+            let a = (r + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let i = (py as u32 * fb.width + px_ as u32) as usize;
+                fb.pixels[i] = crate::text::blend(fb.pixels[i], ink, a);
+            }
+        }
+    }
+}
+
+/// An anti-aliased stroke from (X0, Y0) to (X1, Y1), W px wide: the close
+/// cross and the chevron.
+#[allow(clippy::too_many_arguments)]
+fn stroke(fb: &mut Framebuffer, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, ink: u32, clip: Rect) {
+    let (lx, hx) = (x0.min(x1) - w - 1.0, x0.max(x1) + w + 1.0);
+    let (ly, hy) = (y0.min(y1) - w - 1.0, y0.max(y1) + w + 1.0);
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    let len2 = (dx * dx + dy * dy).max(1e-6);
+    for py in (ly.floor() as i32).max(clip.y as i32)..(hy.ceil() as i32).min((clip.y + clip.h) as i32).min(fb.height as i32) {
+        for px_ in (lx.floor() as i32).max(clip.x as i32)..(hx.ceil() as i32).min((clip.x + clip.w) as i32).min(fb.width as i32) {
+            let (qx, qy) = (px_ as f32 + 0.5, py as f32 + 0.5);
+            let t = (((qx - x0) * dx + (qy - y0) * dy) / len2).clamp(0.0, 1.0);
+            let d = ((qx - x0 - t * dx).powi(2) + (qy - y0 - t * dy).powi(2)).sqrt();
+            let a = (w / 2.0 + 0.5 - d).clamp(0.0, 1.0);
+            if a > 0.0 {
+                let i = (py as u32 * fb.width + px_ as u32) as usize;
+                fb.pixels[i] = crate::text::blend(fb.pixels[i], ink, a);
+            }
+        }
+    }
+}
+
+/// Draw the tab bar across the top of RECT (the whole pane) and record
+/// where everything went in `view.tabs`.
+fn draw_tabs(fb: &mut Framebuffer, rect: Rect, scale: f32, theme: &crate::theme::Theme, view: &mut PaneState) {
+    view.tabs = Tabs::default();
+    let h = tab_bar_height(scale);
+    if h == 0.0 || rect.h <= 2 * h as u32 {
+        return;
+    }
+    let bar = Rect { x: rect.x, y: rect.y, w: rect.w, h: h as u32 };
+    fb.fill_rect(bar.clamped(fb.width, fb.height), theme.panel_bg);
+    let px = crate::textpane::font_px() * scale * 0.85;
+    let pad = 10.0 * scale;
+    let dot = 4.0 * scale; // the unsaved mark's radius
+    let close_w = 16.0 * scale;
+    let gap = 6.0 * scale;
+    let max_name = 200.0 * scale;
+    let more_w = 34.0 * scale;
+
+    // Each tab's label and width, in buffer order.
+    let laid: Vec<(u32, String, f32, bool)> = view
+        .docs
+        .iter()
+        .map(|d| {
+            let (label, lw) = tab_label(&d.name, px, max_name);
+            let dirty = d.dirty;
+            let w = pad + if dirty { dot * 2.0 + gap } else { 0.0 } + lw + gap + close_w + pad * 0.5;
+            (d.id, label, w.round(), dirty)
+        })
+        .collect();
+    let total: f32 = laid.iter().map(|t| t.2).sum();
+    let full = rect.w as f32;
+    let (avail, overflow) = if total <= full { (full, false) } else { (full - more_w, true) };
+
+    // Which run of tabs shows: the one from tab_first, moved just enough to
+    // keep the active tab in it, and back left over any room at the end.
+    let n = laid.len();
+    let active = view.active.min(n.saturating_sub(1));
+    let mut first = view.tab_first.min(active);
+    let span = |a: usize, b: usize| laid[a..=b].iter().map(|t| t.2).sum::<f32>();
+    while first < active && span(first, active) > avail {
+        first += 1;
+    }
+    let mut last = first;
+    while last + 1 < n && span(first, last + 1) <= avail {
+        last += 1;
+    }
+    while first > 0 && span(first - 1, last) <= avail {
+        first -= 1;
+    }
+    view.tab_first = first;
+
+    let top = rect.y as f32;
+    let mid = top + h / 2.0;
+    let clip = bar.clamped(fb.width, fb.height);
+    let mut x = rect.x as f32;
+    for (i, (buf, label, w, dirty)) in laid.iter().enumerate().take(last + 1).skip(first) {
+        let on = i == active;
+        let w = w.min(rect.x as f32 + avail - x);
+        let tab = Rect { x: x as u32, y: rect.y, w: w.max(1.0) as u32, h: h as u32 };
+        if on {
+            fb.fill_rect(tab.clamped(fb.width, fb.height), theme.editor_bg);
+            let line = Rect { x: tab.x, y: rect.y, w: tab.w, h: (2.0 * scale).round().max(1.0) as u32 };
+            fb.fill_rect(line.clamped(fb.width, fb.height), theme.text_accent);
+        }
+        // A hairline between tabs.
+        let sep = Rect { x: (x + w) as u32 - 1, y: rect.y + (h * 0.2) as u32, w: 1, h: (h * 0.6) as u32 };
+        if !on && i + 1 != active {
+            fb.fill_rect(sep.clamped(fb.width, fb.height), theme.status_bg);
+        }
+        let ink = if on { theme.text_ink } else { theme.text_dim };
+        let mut tx = x + pad;
+        if *dirty {
+            fill_disc(fb, tx + dot, mid, dot, theme.text_accent, clip);
+            tx += dot * 2.0 + gap;
+        }
+        let ty = (mid - px * 0.62).round();
+        crate::text::draw_label(fb, tx.round() as i32, ty as i32, px, ink, 1.0, label);
+        // The close glyph: a small ×.
+        let cx = x + w - pad * 0.5 - close_w / 2.0;
+        let arm = 3.5 * scale;
+        let sw = (1.4 * scale).max(1.0);
+        stroke(fb, cx - arm, mid - arm, cx + arm, mid + arm, sw, ink, clip);
+        stroke(fb, cx - arm, mid + arm, cx + arm, mid - arm, sw, ink, clip);
+        view.tabs.shown.push(TabHit { buf: *buf, x0: x, x1: x + w, close: (cx - close_w / 2.0, cx + close_w / 2.0) });
+        x += w;
+    }
+    if overflow {
+        // The chevron, and how many tabs it hides.
+        let x0 = rect.x as f32 + full - more_w;
+        let hidden = n - (last + 1 - first);
+        let cx = x0 + 11.0 * scale;
+        let arm = 4.0 * scale;
+        let sw = (1.5 * scale).max(1.0);
+        stroke(fb, cx - arm, mid - arm * 0.5, cx, mid + arm * 0.5, sw, theme.text_ink, clip);
+        stroke(fb, cx, mid + arm * 0.5, cx + arm, mid - arm * 0.5, sw, theme.text_ink, clip);
+        crate::text::draw_label(fb, (cx + arm + 4.0 * scale).round() as i32, (mid - px * 0.62).round() as i32, px * 0.9, theme.text_dim, 1.0, &hidden.to_string());
+        view.tabs.more = Some((x0, x0 + more_w));
+    }
+    view.tabs.y = (top, top + h);
+    view.tabs.x = (rect.x as f32, rect.x as f32 + full);
+}
+
 /// Draw the pane: background, then the shaped buffer through cosmic-text's
 /// rect callback (text + selection + cursor in one pass), clipped to the
 /// pane. The cursor draws only while the pane holds TYPING focus — matching
@@ -4188,6 +4463,8 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
     fb.fill_rect(rect, theme.editor_bg);
 
     let scale = crate::host::ui_scale();
+    let whole = rect;
+    let rect = body_rect(rect);
     let px = crate::textpane::font_px() * scale;
     let pad = PAD * scale;
     let typing = crate::host::typing() == Some(id);
@@ -4201,8 +4478,9 @@ pub fn draw(id: u32, fb: &mut Framebuffer, rect: Rect, _focused: bool) {
     let ml_h = modeline_height(scale);
 
     with_state(|state| {
-        let pane = state.panes.entry(id).or_insert_with(PaneState::new);
-        let pane = pane.doc_mut(); // draw the active buffer (S5)
+        let view = state.panes.entry(id).or_insert_with(PaneState::new);
+        draw_tabs(fb, whole, scale, &theme, view);
+        let pane = view.doc_mut(); // draw the active buffer (S5)
         // An image buffer blits its picture instead of the text editor.
         if pane.image.is_some() || pane.video.is_some() {
             pane.bar = None;
@@ -5224,6 +5502,80 @@ mod tests {
         assert_eq!(text(id), "  ;; (g x)");
     }
 
+    /// The tab bar: a tab per buffer in the order they were opened, each
+    /// with a close glyph; the dot on one with unsaved edits; and, when they
+    /// do not all fit, a chevron, with the active tab always among those
+    /// shown. The text starts below it.
+    #[test]
+    fn the_tab_bar_shows_a_tab_per_buffer_and_says_what_is_under_a_point() {
+        crate::host::testing::reset();
+        set_vi(false);
+        let id = 1001;
+        let rect = Rect { x: 0, y: 0, w: 600, h: 300 };
+        crate::host::testing::set_rect(id, rect);
+        let mut fb = Framebuffer::new(600, 300);
+        let first = active_buffer(id);
+        set_name(id, "one.scm");
+        set_text(id, "(one)");
+        let second = buffer_new(id);
+        set_name(id, "two.scm");
+        set_text(id, "(two)");
+        draw(id, &mut fb, rect, true);
+        let h = tab_bar_height(1.0);
+        assert!(h > 0.0);
+        let shown = with_view(id, |v| v.tabs.shown.clone());
+        assert_eq!(shown.iter().map(|t| t.buf).collect::<Vec<_>>(), vec![first, second], "in the order they were opened");
+        let mid = h / 2.0;
+        assert_eq!(tab_at(id, shown[0].x0 + 4.0, mid), Some(TabPart::Tab(first)));
+        let (c0, c1) = shown[1].close;
+        assert_eq!(tab_at(id, (c0 + c1) / 2.0, mid), Some(TabPart::Close(second)));
+        assert_eq!(tab_at(id, 590.0, mid), Some(TabPart::Bar), "past the last tab");
+        assert_eq!(tab_at(id, 10.0, h + 2.0), None, "below the bar");
+        assert!(tabs_hidden(id).is_empty());
+
+        // An unsaved buffer's tab carries the accent's dot; a saved one not.
+        let accent = crate::theme::get().text_accent;
+        let has_accent = |fb: &Framebuffer, t: &TabHit| {
+            (t.x0 as u32..t.x1 as u32).any(|x| (0..h as u32).any(|y| fb.pixels[(y * fb.width + x) as usize] == accent && y > 3))
+        };
+        mark_saved(id);
+        buffer_switch(id, first);
+        mark_saved(id);
+        draw(id, &mut fb, rect, true);
+        let shown = with_view(id, |v| v.tabs.shown.clone());
+        assert!(!has_accent(&fb, &shown[1]), "saved: no dot");
+        buffer_switch(id, second);
+        act(id, "insert", Some("x"), 0.0, 0.0);
+        buffer_switch(id, first);
+        draw(id, &mut fb, rect, true);
+        let shown = with_view(id, |v| v.tabs.shown.clone());
+        assert!(has_accent(&fb, &shown[1]), "unsaved: the dot");
+
+        // A click on the text lands on its line below the bar.
+        act(id, "click", None, f64::from(PAD + 40.0), f64::from(h + PAD + 4.0));
+        assert_eq!(cursor(id).0, 0);
+
+        // Too many to fit: a chevron, and the active tab is one of those shown.
+        let mut last = second;
+        for i in 0..12 {
+            last = buffer_new(id);
+            set_name(id, &format!("a-rather-long-buffer-name-{i}.scm"));
+        }
+        draw(id, &mut fb, rect, true);
+        assert_eq!(tab_at(id, 590.0, mid), Some(TabPart::More));
+        let hidden = tabs_hidden(id);
+        assert!(!hidden.is_empty() && !hidden.contains(&last), "the active tab shows: {hidden:?}");
+        buffer_switch(id, first);
+        draw(id, &mut fb, rect, true);
+        assert!(!tabs_hidden(id).contains(&first), "and when it is the first");
+
+        // With the bar off there is no bar.
+        set_tab_bar(false);
+        draw(id, &mut fb, rect, true);
+        assert_eq!(tab_at(id, 10.0, 4.0), None);
+        set_tab_bar(true);
+    }
+
     /// The line numbers take a column on the left, and a click still lands
     /// on the character under it — with the column, without it, and with
     /// a buffer long enough to widen it.
@@ -5237,7 +5589,8 @@ mod tests {
         let mut click_at_char = |n: f32| {
             draw(id, &mut fb, rect, true);
             let gutter = with_pane(id, |_, pane, _| pane.gutter);
-            act(id, "click", None, f64::from(PAD + gutter + (n + 0.3) * advance), f64::from(PAD + 4.0));
+            let top = tab_bar_height(crate::host::ui_scale());
+            act(id, "click", None, f64::from(PAD + gutter + (n + 0.3) * advance), f64::from(top + PAD + 4.0));
             (gutter, cursor(id))
         };
         set_text(id, "(abcdef ghij)");
@@ -5350,6 +5703,8 @@ mod tests {
     /// when it does not, lower down the further the text is scrolled.
     #[test]
     fn the_scrollbar_shows_where_the_view_is() {
+        // Measured from the pane's top: no tab bar above the text.
+        set_tab_bar(false);
         let id = 962;
         let rect = Rect { x: 0, y: 0, w: 300, h: 200 };
         let bg = crate::theme::get().editor_bg;
@@ -5849,6 +6204,8 @@ mod tests {
     /// cursor's row with it.
     #[test]
     fn a_ghost_at_the_bottom_of_the_pane_moves_the_text_up_to_show() {
+        // Measured from the pane's top: no tab bar above the text.
+        set_tab_bar(false);
         set_vi(false);
         crate::host::testing::reset();
         let pid = 0;
@@ -5891,6 +6248,8 @@ mod tests {
     /// hidden under the suggestion that goes before it.
     #[test]
     fn what_follows_the_cursor_is_drawn_after_the_ghost() {
+        // Measured from the pane's top: no tab bar above the text.
+        set_tab_bar(false);
         set_vi(false);
         crate::host::testing::reset();
         let pid = 0;
@@ -5926,6 +6285,8 @@ mod tests {
     /// of them is a press on the line drawn there.
     #[test]
     fn a_ghost_of_several_lines_opens_rows_and_a_press_below_finds_its_line() {
+        // Measured from the pane's top: no tab bar above the text.
+        set_tab_bar(false);
         set_vi(false);
         crate::host::testing::reset();
         let pid = 0;

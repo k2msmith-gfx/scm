@@ -195,6 +195,12 @@ selects the object it opens a menu for. Replaces ROLE's entry."
   (set! *pane-menus* (cons (cons role f) (filter (lambda (e) (not (equal? (car e) role))) *pane-menus*)))
   role)
 
+; Asked BEFORE the pane's role, at every right-press: each F takes (x y id
+; kind) and answers a *menus* name, or #f to pass. For a part of a pane
+; that has a menu of its own whatever the host says the pane is — the
+; editor's tabs (35-tabs).
+(define *press-menus* '())
+
 ; The two things a press asks the host, as FORWARD HOOKS: the pressed pane's
 ; ROLE from its id and %pane-at kind, and whether that role may open a menu
 ; at all. The modeler's 09-menus binds them to its pane-role and pane-allows?.
@@ -212,7 +218,8 @@ selects the object it opens a menu for. Replaces ROLE's entry."
       (let* ((id (car hit))
              (role (*pane-role* id (cadr hit)))
              (entry (and (*menu-allowed?* role) (assoc role *pane-menus*)))
-             (menu-name (and entry ((cdr entry) x y id shift))))
+             (menu-name (or (any (lambda (f) (f x y id (cadr hit))) *press-menus*)
+                            (and entry ((cdr entry) x y id shift)))))
         (if (and menu-name (hash-table-ref/default *menus* menu-name #f))
           (begin
             (set! *pie*
