@@ -193,13 +193,23 @@ To my eye A and B are the same text at both scales, in both faces
 (JetBrains Mono and IBM Plex Sans). **Kevin's eye decides**, on the Mac
 and on kevinixpc's monitor; view them at actual size.
 
-**One real difference: ligatures.** A draws `<>` as JetBrains Mono's
-ligature; B draws two characters. That is `cosmic-text`'s shaping, the
-one thing it does for the editor pane that the kernel of §2 would not.
-(`->`, `=>`, `!=`, `<=` are others.) Keeping them means reading the
-font's substitution table for ligatures alone — a small piece of
-shaping, not all of it; `zpb-ttf` does not read that table. Dropping
-them is the other answer. To decide.
+**One real difference: ligatures — and they are KEPT** (Kevin,
+2026-12-15: *"I love ligatures"*). A draws `->`, `<=`, `/=`, `!=`, `=>`
+as JetBrains Mono's joined forms; B draws the characters
+([`ligatures-scale-2.png`](edit-sbcl-review/ligatures-scale-2.png)).
+That is `cosmic-text`'s shaping, the one thing it does for the editor
+pane that the kernel of §2 would not.
+
+What keeping them takes, read from the font itself: JetBrains Mono has
+no `liga` feature. Its ligatures are the `calt` feature — 154 lookups of
+chained context (GSUB type 6, formats 1, 2 and 3) that call single
+substitutions (type 1, formats 1 and 2), the usual way a coding font
+does it: `-` becomes a spacer and `>` the long arrow. So the Lisp
+renderer needs that much of the substitution table and no more: coverage
+tables, class definitions, lookup types 1 and 6, applied in order along
+a line. `zpb-ttf` reads none of it. It is a bounded piece of the
+OpenType specification — some hundreds of lines — and it has an exact
+test: the picture above, B made to match A.
 
 **A glyph costs 67 µs to rasterize** in Lisp at 13 px and 73 µs at 26
 (the 94 printable ASCII glyphs, 20 times over, nothing cached). With a
@@ -211,7 +221,7 @@ once: about 25 ms for a face's ASCII at four positions.
 **T0 — two experiments, before any plan.**
 
 1. *Glyphs.* **Done, §4**: pure Lisp draws what `edit` draws. Left:
-   Kevin's eye on both screens, and whether ligatures are kept.
+   the `calt` substitutions in Lisp, so ligatures draw (§4).
 2. *The loop.* An SDL3 window from SBCL showing a Lisp buffer of that
    12,745-line file through the chosen glyphs; a typed character
    inserted by a Lisp handler; §3's four timings taken again. A go if a
@@ -243,10 +253,11 @@ tests rewritten against the Lisp one.
 
 ## 6. Decisions
 
-- **Taken (Kevin, 2026-12-15):** the Lisp editor replaces scm's `edit`;
+- **Taken (Kevin, 2026-12-15):** ligatures are kept (§4); unhinted text
+  is the look to match — *"the hinted mode looks the worst"*; the Lisp
+  editor replaces scm's `edit`;
   ray's modeler is ported to Lisp; one shared toolkit under both.
 - **Open:**
-  - ligatures, kept or dropped (§4); and Kevin's eye on §4's pictures;
   - where the toolkit lives: its own repository, or in cl-ray's;
   - the editor in the modeler's image or its own. The toolkit makes it
     the same code either way; §3's full-collection figure is the reason
